@@ -14,12 +14,21 @@ constexpr DWORD kImageSize = 0x10D2000;
 constexpr DWORD kDetachRva = 0x33A670;
 constexpr DWORD kReadVelocityRva = 0x4A0BD0;
 constexpr DWORD kWriteVelocityRva = 0x467FA0;
+constexpr DWORD kReadTimestepRva = 0x0D3690;
 constexpr DWORD kCharacterInterfaceOffset = 0xF0;
 constexpr ULONGLONG kHandoffWindowMs = 100;
 
 using Detach = bool(__thiscall*)(void*, int);
 using ReadVelocity = Velocity*(__thiscall*)(void*, Velocity*);
 using WriteVelocity = void(__thiscall*)(void*, const Velocity*);
+using ReadTimestep = float(__thiscall*)(void*, bool);
+
+enum class Mode
+{
+    PreRelease,
+    Native,
+    Threshold
+};
 
 struct Handoff
 {
@@ -34,7 +43,9 @@ struct Handoff
 const BYTE* image;
 HANDLE logFile = INVALID_HANDLE_VALUE;
 volatile LONG initialized;
+Mode mode = Mode::PreRelease;
 thread_local Handoff handoff{};
+thread_local float glideTimestep;
 
 void Log(const char* line)
 {
@@ -48,7 +59,7 @@ void Log(const char* line)
     WriteFile(logFile, line, static_cast<DWORD>(std::strlen(line)), &written, nullptr);
 }
 
-void OpenLog()
+void LoadSettings()
 {
     wchar_t path[MAX_PATH];
     const DWORD length = GetModuleFileNameW(nullptr, path, ARRAYSIZE(path));
@@ -56,14 +67,38 @@ void OpenLog()
         return;
 
     wchar_t* separator = std::wcsrchr(path, L'\\');
-    if (!separator || wcscpy_s(separator + 1, ARRAYSIZE(path) - (separator + 1 - path),
-                               L"JC2ParachuteMomentumFix.log") != 0)
-    {
+    if (!separator)
         return;
+
+    wchar_t* filename = separator + 1;
+    const size_t capacity = ARRAYSIZE(path) - (filename - path);
+    if (wcscpy_s(filename, capacity, L"JC2ParachuteMomentumFix.log") == 0)
+    {
+        logFile = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS,
+                              FILE_ATTRIBUTE_NORMAL, nullptr);
     }
 
-    logFile = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS,
-                          FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (wcscpy_s(filename, capacity, L"JC2ParachuteMomentumFix.ini") != 0)
+        return;
+
+    wchar_t value[32];
+    GetPrivateProfileStringW(L"Momentum", L"Mode", L"PreRelease", value, ARRAYSIZE(value), path);
+    if (_wcsicmp(value, L"Native") == 0)
+    {
+        mode = Mode::Native;
+        Log("Momentum mode: Native.\r\n");
+    }
+    else if (_wcsicmp(value, L"Threshold") == 0)
+    {
+        mode = Mode::Threshold;
+        Log("Momentum mode: Threshold.\r\n");
+    }
+    else
+    {
+        if (_wcsicmp(value, L"PreRelease") != 0)
+            Log("Unrecognized momentum mode.\r\n");
+        Log("Momentum mode: PreRelease.\r\n");
+    }
 }
 
 bool __fastcall CaptureBeforeDetach(void* owner, void*, int reason)
@@ -83,12 +118,16 @@ Velocity* __fastcall ReadLaunchVelocity(void* character, void*, Velocity* veloci
     {
         handoff.pendingSample = false;
         const float afterDetach = HorizontalSpeed(*velocity);
-        const bool restored = RestoreHorizontal(*velocity, handoff.beforeDetach);
+        bool replaced = false;
+        if (mode == Mode::PreRelease)
+            replaced = UseHorizontalSample(*velocity, handoff.beforeDetach);
+        else if (mode == Mode::Threshold)
+            replaced = RestoreHorizontal(*velocity, handoff.beforeDetach);
         char line[192];
         std::snprintf(line, sizeof(line),
                       "Slingshot input horizontal speed: before release %.2f, after %.2f, used %.2f%s.\r\n",
                       HorizontalSpeed(handoff.beforeDetach), afterDetach, HorizontalSpeed(*velocity),
-                      restored ? " (restored)" : "");
+                      replaced ? " (pre-release sample)" : "");
         Log(line);
     }
     return result;
@@ -103,6 +142,14 @@ void __fastcall SubmitLaunchVelocity(void* character, void*, const Velocity* vel
     handoff.pendingGlide = true;
 }
 
+float __fastcall CaptureGlideTimestep(void* clock, void*, bool unscaled)
+{
+    const float timestep = reinterpret_cast<ReadTimestep>(image + kReadTimestepRva)(clock, unscaled);
+    if (handoff.pendingGlide)
+        glideTimestep = timestep;
+    return timestep;
+}
+
 Velocity* __fastcall ReadFirstGlideVelocity(void* character, void*, Velocity* velocity)
 {
     auto* result = reinterpret_cast<ReadVelocity>(image + kReadVelocityRva)(character, velocity);
@@ -111,12 +158,14 @@ Velocity* __fastcall ReadFirstGlideVelocity(void* character, void*, Velocity* ve
         handoff.pendingGlide = false;
         const ULONGLONG elapsed = GetTickCount64() - handoff.submittedAt;
         const float native = HorizontalSpeed(*velocity);
-        const bool restored = elapsed <= kHandoffWindowMs && RestoreHorizontal(*velocity, handoff.submitted);
+        const bool restored = mode == Mode::Threshold && elapsed <= kHandoffWindowMs &&
+                              RestoreHorizontal(*velocity, handoff.submitted);
         char line[208];
         std::snprintf(line, sizeof(line),
-                      "First glide horizontal speed: launch %.2f, observed %.2f, used %.2f after %llu ms%s.\r\n",
+                      "First glide horizontal speed: launch %.2f, observed %.2f, used %.2f. "
+                      "Elapsed %llu ms, game timestep %.3f ms%s.\r\n",
                       HorizontalSpeed(handoff.submitted), native, HorizontalSpeed(*velocity), elapsed,
-                      restored ? " (restored)" : "");
+                      glideTimestep * 1000.0, restored ? " (restored)" : "");
         Log(line);
     }
     return result;
@@ -140,6 +189,9 @@ const CallPatch patches[] = {
     {0x181CB6, 14, {0xF3, 0x0F, 0x11, 0x08, 0xF3, 0x0F, 0x11, 0x40, 0x04, 0xF3, 0x0F,
                     0x11, 0x50, 0x08, 0xE8, 0xD7, 0x62, 0x2E, 0x00, 0xC7, 0x86, 0x74},
      reinterpret_cast<std::uintptr_t>(&SubmitLaunchVelocity)},
+    {0x1A9978, 11, {0x6A, 0x00, 0x83, 0xC1, 0x04, 0x89, 0x85, 0x2C, 0xFE, 0xFF, 0xFF,
+                    0xE8, 0x08, 0x9D, 0xF2, 0xFF, 0xD9, 0x9D, 0xBC, 0xFE, 0xFF, 0xFF},
+     reinterpret_cast<std::uintptr_t>(&CaptureGlideTimestep)},
     {0x1A9A24, 13, {0x8D, 0x95, 0x88, 0xFE, 0xFF, 0xFF, 0x8D, 0x8F, 0xF0, 0x00, 0x00,
                     0x00, 0x52, 0xE8, 0x9A, 0x71, 0x2F, 0x00, 0x0F, 0x57, 0xC0, 0x8B},
      reinterpret_cast<std::uintptr_t>(&ReadFirstGlideVelocity)},
@@ -207,7 +259,7 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
     if (InterlockedExchange(&initialized, 1) != 0)
         return;
 
-    OpenLog();
+    LoadSettings();
     image = reinterpret_cast<const BYTE*>(GetModuleHandleW(nullptr));
     if (!image || !SupportedImage())
     {
@@ -215,6 +267,6 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
         return;
     }
 
-    Log(Install() ? "JC2 Parachute Momentum Fix 0.1.0 preview: hooks installed.\r\n"
+    Log(Install() ? "JC2 Parachute Momentum Fix 0.2.0 preview: hooks installed.\r\n"
                   : "JC2 Parachute Momentum Fix: unable to change code protection.\r\n");
 }

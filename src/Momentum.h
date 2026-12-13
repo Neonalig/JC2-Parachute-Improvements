@@ -14,6 +14,16 @@ inline float HorizontalSpeed(const Velocity& velocity)
     return std::hypot(velocity.x, velocity.z);
 }
 
+inline bool UseHorizontalSample(Velocity& current, const Velocity& saved)
+{
+    if (!std::isfinite(saved.x) || !std::isfinite(saved.z))
+        return false;
+
+    current.x = saved.x;
+    current.z = saved.z;
+    return true;
+}
+
 inline bool RestoreHorizontal(Velocity& current, const Velocity& saved)
 {
     const float savedSpeed = HorizontalSpeed(saved);
@@ -24,7 +34,5 @@ inline bool RestoreHorizontal(Velocity& current, const Velocity& saved)
         return false;
     }
 
-    current.x = saved.x;
-    current.z = saved.z;
-    return true;
+    return UseHorizontalSample(current, saved);
 }

@@ -24,5 +24,18 @@ int main()
     if (RestoreHorizontal(idle, {invalid, 0.0f, 16.0f}))
         return 4;
 
+    Velocity partial{9.0f, 4.0f, -12.0f};
+    if (!UseHorizontalSample(partial, launch) ||
+        partial.x != launch.x || partial.z != launch.z || partial.y != 4.0f)
+    {
+        return 5;
+    }
+
+    if (UseHorizontalSample(partial, {invalid, 0.0f, 0.0f}) || partial.x != launch.x)
+        return 6;
+
+    if (!UseHorizontalSample(partial, {}) || partial.x != 0.0f || partial.z != 0.0f || partial.y != 4.0f)
+        return 7;
+
     return 0;
 }

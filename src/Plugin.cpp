@@ -35,10 +35,6 @@ constexpr DWORD kCopyVectorRva = 0x01F780;
 constexpr DWORD kReleaseWireRva = 0x3504B0;
 constexpr DWORD kReelAvailableSlotRva = 0xAC7844;
 constexpr DWORD kReelAvailableRva = 0x1C2DF0;
-constexpr DWORD kRecordAimRva = 0x389B00;
-constexpr DWORD kCheckContactRva = 0x39EFE0;
-constexpr DWORD kClearWireRva = 0x1FBCB0;
-constexpr DWORD kWireLengthRva = 0x379470;
 constexpr DWORD kPlayerManagerSlotRva = 0xD8FB24;
 constexpr DWORD kPlayerVtableRva = 0xAB881C;
 constexpr DWORD kDeviceVtableRva = 0xABA968;
@@ -56,9 +52,6 @@ using ReadAnchor = Velocity*(__thiscall*)(void*, Velocity*);
 using CopyVector = Velocity*(__thiscall*)(Velocity*, Velocity*, const Velocity*);
 using ReleaseWire = void(__thiscall*)(void*);
 using ReelAvailable = bool(__thiscall*)(void*, const BYTE*);
-using RecordAim = void(__thiscall*)(void*, const Velocity*);
-using CheckContact = bool(__thiscall*)(void*, const Velocity*, const void*, const void*);
-using WireLengthSquared = float(__thiscall*)(const void*);
 
 enum class Mode
 {
@@ -117,6 +110,7 @@ struct TrackedRope
     const void* wire;
     Velocity anchor;
     RopeState state;
+    bool deferredRelease;
 };
 
 SRWLOCK physicsTraceLock = SRWLOCK_INIT;
@@ -127,7 +121,7 @@ volatile LONG initialized;
 Mode mode = Mode::GlideCarry;
 bool loggingEnabled;
 bool ropeEnabled;
-bool shotTracing;
+volatile LONG reelGuardAttempted;
 thread_local Handoff handoff{};
 thread_local float glideTimestep;
 thread_local GlideRopeStep ropeStep{};
@@ -411,6 +405,8 @@ float __fastcall CaptureGlideTimestep(void* clock, void*, bool unscaled)
     return timestep;
 }
 
+void InstallReelGuard(const BYTE* character);
+
 Velocity* __fastcall ReadFirstGlideVelocity(void* character, void*, Velocity* velocity)
 {
     auto* result = reinterpret_cast<ReadVelocity>(image + kReadVelocityRva)(character, velocity);
@@ -418,6 +414,7 @@ Velocity* __fastcall ReadFirstGlideVelocity(void* character, void*, Velocity* ve
     {
         ropeStep.character = static_cast<const BYTE*>(character);
         ropeStep.velocity = *velocity;
+        InstallReelGuard(ropeStep.character);
     }
     handoff.traceSample = false;
     if (handoff.character == character && handoff.traceActive)
@@ -517,7 +514,7 @@ Velocity* __fastcall CaptureRopeAnchor(void* device, void*, Velocity* anchor)
         const bool started = trackedRope.wire != ropeStep.wire || trackedRope.canopy != ropeStep.canopy ||
                              previous.x != anchor->x || previous.y != anchor->y || previous.z != anchor->z;
         if (started)
-            trackedRope = {ropeStep.canopy, ropeStep.wire, *anchor, {}};
+            trackedRope = {ropeStep.canopy, ropeStep.wire, *anchor, {}, false};
         ReleaseSRWLockExclusive(&ropeLock);
         if (started)
         {
@@ -574,63 +571,63 @@ bool __fastcall KeepCanopyDuringReel(void* action, void*, const BYTE* character)
     return reinterpret_cast<ReelAvailable>(image + kReelAvailableRva)(action, character);
 }
 
-const BYTE* ParachutingDeviceOwner(const void* device)
+void InstallReelGuard(const BYTE* character)
+{
+    if (InterlockedCompareExchange(&reelGuardAttempted, 0, 0) != 0)
+        return;
+
+    const auto* owner = LocalPlayerOwner();
+    if (!owner || character != owner + kCharacterInterfaceOffset || !GetCanopy(character) ||
+        InterlockedCompareExchange(&reelGuardAttempted, 1, 0) != 0)
+    {
+        return;
+    }
+
+    // Leave the reel vtable untouched until the local player is gliding.
+    auto* slot = reinterpret_cast<void* volatile*>(const_cast<BYTE*>(image + kReelAvailableSlotRva));
+    auto* native = const_cast<BYTE*>(image + kReelAvailableRva);
+    if (ReadField<const void*>(image, kReelAvailableSlotRva) != native)
+    {
+        Log("Canopy reel guard skipped because the native slot was already modified.\r\n");
+        return;
+    }
+
+    DWORD oldProtection;
+    if (!VirtualProtect(const_cast<void**>(slot), sizeof(void*), PAGE_READWRITE, &oldProtection))
+    {
+        Log("Canopy reel guard could not open the native slot for writing.\r\n");
+        return;
+    }
+
+    const auto previous = InterlockedCompareExchangePointer(slot, reinterpret_cast<void*>(&KeepCanopyDuringReel), native);
+    DWORD ignored;
+    VirtualProtect(const_cast<void**>(slot), sizeof(void*), oldProtection, &ignored);
+    Log(previous == native ? "Canopy reel guard installed on the player glide update.\r\n"
+                           : "Canopy reel guard skipped because the native slot changed.\r\n");
+}
+
+void __fastcall DeferCloseRangeRelease(void* device)
 {
     const auto* owner = LocalPlayerOwner();
-    if (!owner || !ReadField<BYTE>(owner, 0x47C) || ReadField<const void*>(device, 0x1F4) != owner)
-        return nullptr;
-    return GetCanopy(owner + kCharacterInterfaceOffset) ? owner : nullptr;
-}
-
-float DistanceTo(const BYTE* owner, const Velocity& point)
-{
-    const auto pos = ReadField<Velocity>(owner, 0x18C);
-    return std::hypot(point.x - pos.x, point.y - pos.y, point.z - pos.z);
-}
-
-void __fastcall TraceGrappleAim(void* device, void*, const Velocity* target)
-{
-    reinterpret_cast<RecordAim>(image + kRecordAimRva)(device, target);
-    if (const auto* owner = ParachutingDeviceOwner(device))
+    if (owner && ReadField<BYTE>(owner, 0x47C))
     {
-        const auto reachSquared = ReadField<float>(device, 0x118);
-        char line[160];
-        std::snprintf(line, sizeof(line), "Parachute grapple shot at %lu ms: aim %.1f m, fire check %.1f m, live wire limit %.1f m.\r\n",
-                      GetTickCount(), DistanceTo(owner, *target), std::sqrt(reachSquared), std::sqrt(ReadField<float>(device, 0x10C)));
-        Log(line);
+        const auto* character = owner + kCharacterInterfaceOffset;
+        const auto* canopy = GetCanopy(character);
+        const auto* wire = canopy ? FixedPlayerWire(device, owner) : nullptr;
+        AcquireSRWLockExclusive(&ropeLock);
+        const bool tracking = wire && trackedRope.wire == wire && trackedRope.canopy == canopy &&
+                              trackedRope.state.length > 0.0f;
+        const bool firstDeferral = tracking && !trackedRope.deferredRelease;
+        if (firstDeferral)
+            trackedRope.deferredRelease = true;
+        ReleaseSRWLockExclusive(&ropeLock);
+        if (firstDeferral)
+            Log("Parachute rope passed the native close-range release.\r\n");
+        if (tracking)
+            return;
     }
-}
 
-bool __fastcall TraceGrappleContact(void* device, void*, const Velocity* point, const void* object, const void* body)
-{
-    const bool allowed = reinterpret_cast<CheckContact>(image + kCheckContactRva)(device, point, object, body);
-    if (const auto* owner = ParachutingDeviceOwner(device))
-    {
-        const auto aim = ReadField<Velocity>(device, 0x2FC);
-        char line[160];
-        std::snprintf(line, sizeof(line), "Parachute grapple contact at %lu ms: impact %.1f m, aim delta %.1f m, native check %s.\r\n",
-                      GetTickCount(), DistanceTo(owner, *point),
-                      std::hypot(aim.x - point->x, aim.y - point->y, aim.z - point->z), allowed ? "passed" : "failed");
-        Log(line);
-    }
-    return allowed;
-}
-
-void __fastcall TraceWireRangeRelease(void* device)
-{
-    if (ParachutingDeviceOwner(device))
-    {
-        const auto* wire = ReadField<const void*>(device, 0x128);
-        if (wire)
-        {
-            char line[144];
-            const float length = std::sqrt(reinterpret_cast<WireLengthSquared>(image + kWireLengthRva)(wire));
-            std::snprintf(line, sizeof(line), "Native grapple range release at %lu ms: wire %.1f m, limit %.1f m.\r\n",
-                          GetTickCount(), length, std::sqrt(ReadField<float>(device, 0x10C)));
-            Log(line);
-        }
-    }
-    reinterpret_cast<ReleaseWire>(image + kClearWireRva)(device);
+    reinterpret_cast<ReleaseWire>(image + kReleaseWireRva)(device);
 }
 
 void FinishRopeStep(void* character, const Velocity& command)
@@ -729,7 +726,6 @@ struct CallPatch
     BYTE expected[22];
     std::uintptr_t replacement;
     bool ropeOnly = false;
-    bool traceOnly = false;
 };
 
 const CallPatch patches[] = {
@@ -763,30 +759,13 @@ const CallPatch patches[] = {
     {0x1AB446, 15, {0x8D, 0x85, 0xA0, 0xFE, 0xFF, 0xFF, 0x8D, 0x9F, 0xF0, 0x00, 0x00,
                     0x00, 0x50, 0x8B, 0xCB, 0xE8, 0x46, 0xCB, 0x2B, 0x00, 0x8B, 0xB5},
      reinterpret_cast<std::uintptr_t>(&SubmitGlideVelocity)},
-    {0x1388AA, 14, {0x8B, 0x45, 0x08, 0x8B, 0x75, 0xFC, 0x53, 0x8D, 0x55, 0x14, 0x52,
-                    0x50, 0x8B, 0xCE, 0xE8, 0x23, 0x67, 0x26, 0x00, 0x83, 0xBD, 0x14},
-     reinterpret_cast<std::uintptr_t>(&TraceGrappleContact), true, true},
-    {0x21D9EE, 6, {0x83, 0xC1, 0x44, 0x51, 0x8B, 0xCB, 0xE8, 0x07, 0xC1, 0x16, 0x00,
-                   0x6A, 0x03, 0x8B, 0xCE, 0xE8, 0x7E, 0x1F, 0xFB, 0xFF, 0x8B, 0xC8},
-     reinterpret_cast<std::uintptr_t>(&TraceGrappleAim), true, true},
-    {0x21DE6B, 6, {0x56, 0xFF, 0xD2, 0x56, 0x8B, 0xCB, 0xE8, 0x8A, 0xBC, 0x16, 0x00,
-                   0xC7, 0x47, 0x38, 0x0A, 0x00, 0x00, 0x00, 0x32, 0xC0, 0x5F, 0x5E},
-     reinterpret_cast<std::uintptr_t>(&TraceGrappleAim), true, true},
-    {0x21E1A2, 6, {0x83, 0xC0, 0x44, 0x50, 0x8B, 0xCB, 0xE8, 0x53, 0xB9, 0x16, 0x00,
-                   0x6A, 0x03, 0x8B, 0xCE, 0xE8, 0xCA, 0x17, 0xFB, 0xFF, 0x8B, 0xC8},
-     reinterpret_cast<std::uintptr_t>(&TraceGrappleAim), true, true},
-    {0x441573, 13, {0x8B, 0xC8, 0xE8, 0xB6, 0x8A, 0xE1, 0xFF, 0x84, 0xC0, 0x75, 0x07,
-                    0x8B, 0xCB, 0xE8, 0x2B, 0xA7, 0xDB, 0xFF, 0x8D, 0x4D, 0xBC, 0xE8},
-     reinterpret_cast<std::uintptr_t>(&TraceWireRangeRelease), true, true},
+    {0x1C30BD, 8, {0xDF, 0xF1, 0xDD, 0xD8, 0x76, 0x98, 0x8B, 0xCB, 0xE8, 0xE6, 0xD3,
+                   0x18, 0x00, 0x8D, 0x4D, 0xF8, 0xE8, 0xDE, 0x2A, 0xF9, 0xFF, 0x5F},
+     reinterpret_cast<std::uintptr_t>(&DeferCloseRangeRelease), true},
     {0x58FCB1, 17, {0x8D, 0x45, 0xB0, 0x50, 0x8D, 0x8D, 0xE0, 0xFE, 0xFF, 0xFF, 0x51,
                     0x8B, 0x8E, 0x84, 0x00, 0x00, 0x00, 0xE8, 0xD9, 0x4B, 0x03, 0x00},
      reinterpret_cast<std::uintptr_t>(&TraceCharacterState)},
 };
-
-bool PatchEnabled(const CallPatch& patch)
-{
-    return (!patch.ropeOnly || ropeEnabled) && (!patch.traceOnly || shotTracing);
-}
 
 bool SupportedImage()
 {
@@ -805,31 +784,16 @@ bool SupportedImage()
         return false;
     }
 
-    if (ropeEnabled && ReadField<const BYTE*>(image, kReelAvailableSlotRva) != image + kReelAvailableRva)
-    {
-        ropeEnabled = false;
-        Log("Parachute rope mode disabled because the reel availability slot did not match.\r\n");
-    }
-
-    shotTracing = loggingEnabled;
     for (const auto& patch : patches)
     {
-        if (!PatchEnabled(patch))
+        if (patch.ropeOnly && !ropeEnabled)
             continue;
         if (std::memcmp(image + patch.startRva, patch.expected, sizeof(patch.expected)) != 0)
         {
             if (!patch.ropeOnly)
                 return false;
-            if (patch.traceOnly)
-            {
-                shotTracing = false;
-                Log("Parachute shot diagnostics disabled because a trace hook did not match.\r\n");
-            }
-            else
-            {
-                ropeEnabled = false;
-                Log("Parachute rope mode disabled because a rope hook did not match.\r\n");
-            }
+            ropeEnabled = false;
+            Log("Parachute rope mode disabled because a rope hook did not match.\r\n");
         }
     }
 
@@ -844,27 +808,20 @@ bool Install()
     {
         BYTE* start;
         SIZE_T size;
-        DWORD oldProtection = 0;
-        DWORD protection = PAGE_EXECUTE_READWRITE;
+        DWORD oldProtection;
     };
-    const bool traceShots = ropeEnabled && shotTracing;
-    const bool trackCanopy = mode == Mode::GlideCarry || ropeEnabled;
     CodeRegion regions[] = {
-        {const_cast<BYTE*>(image + 0x181000), 0x1000},
-        {const_cast<BYTE*>(image + 0x1A9000), 0x3000},
-        {const_cast<BYTE*>(image + 0x58F000), 0x1000},
-        {const_cast<BYTE*>(image + 0x138000), traceShots ? SIZE_T{0x1000} : SIZE_T{0}},
-        {const_cast<BYTE*>(image + 0x21D000), traceShots ? SIZE_T{0x2000} : SIZE_T{0}},
-        {const_cast<BYTE*>(image + 0x441000), traceShots ? SIZE_T{0x1000} : SIZE_T{0}},
-        {const_cast<BYTE*>(image + kCanopyCloseSlotRva), trackCanopy ? 2 * sizeof(void*) : 0, 0, PAGE_READWRITE},
-        {const_cast<BYTE*>(image + kReelAvailableSlotRva), ropeEnabled ? sizeof(void*) : 0, 0, PAGE_READWRITE},
+        {const_cast<BYTE*>(image + 0x181000), 0x1000, 0},
+        {const_cast<BYTE*>(image + 0x1A9000), 0x3000, 0},
+        {const_cast<BYTE*>(image + 0x1C3000), ropeEnabled ? SIZE_T{0x1000} : SIZE_T{0}, 0},
+        {const_cast<BYTE*>(image + 0x58F000), 0x1000, 0},
     };
 
     for (auto& region : regions)
     {
         if (!region.size)
             continue;
-        if (!VirtualProtect(region.start, region.size, region.protection, &region.oldProtection))
+        if (!VirtualProtect(region.start, region.size, PAGE_EXECUTE_READWRITE, &region.oldProtection))
         {
             for (const auto& opened : regions)
             {
@@ -876,22 +833,30 @@ bool Install()
         }
     }
 
-    if (trackCanopy)
+    if (mode == Mode::GlideCarry || ropeEnabled)
     {
         auto* slots = reinterpret_cast<void* volatile*>(const_cast<BYTE*>(image + kCanopyCloseSlotRva));
+        DWORD oldProtection;
+        if (!VirtualProtect(const_cast<void**>(slots), 2 * sizeof(void*), PAGE_READWRITE, &oldProtection))
+        {
+            for (const auto& region : regions)
+            {
+                DWORD ignored;
+                if (region.oldProtection)
+                    VirtualProtect(region.start, region.size, region.oldProtection, &ignored);
+            }
+            return false;
+        }
+
         InterlockedExchangePointer(&slots[0], reinterpret_cast<void*>(&CloseTrackedCanopy));
         InterlockedExchangePointer(&slots[1], reinterpret_cast<void*>(&CloseTrackedCanopyNow));
-    }
-
-    if (ropeEnabled)
-    {
-        auto* slot = reinterpret_cast<void* volatile*>(const_cast<BYTE*>(image + kReelAvailableSlotRva));
-        InterlockedExchangePointer(slot, reinterpret_cast<void*>(&KeepCanopyDuringReel));
+        DWORD ignored;
+        VirtualProtect(const_cast<void**>(slots), 2 * sizeof(void*), oldProtection, &ignored);
     }
 
     for (const auto& patch : patches)
     {
-        if (!PatchEnabled(patch))
+        if (patch.ropeOnly && !ropeEnabled)
             continue;
         auto* call = const_cast<BYTE*>(image + patch.startRva + patch.callOffset);
         const auto displacement = static_cast<std::uint32_t>(
@@ -903,8 +868,7 @@ bool Install()
     {
         if (!region.oldProtection)
             continue;
-        if (region.protection == PAGE_EXECUTE_READWRITE)
-            FlushInstructionCache(GetCurrentProcess(), region.start, region.size);
+        FlushInstructionCache(GetCurrentProcess(), region.start, region.size);
         DWORD ignored;
         VirtualProtect(region.start, region.size, region.oldProtection, &ignored);
     }

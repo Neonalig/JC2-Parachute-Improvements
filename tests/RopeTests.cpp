@@ -1,4 +1,5 @@
 #include "Rope.h"
+#include "GlideEnergy.h"
 
 #include <limits>
 
@@ -27,6 +28,23 @@ Swing SimulateSwing(int rate)
         anchor.z -= velocity.z * dt;
     }
     return {};
+}
+
+float GlideClimb(int rate, Velocity velocity)
+{
+    GlideEnergy energy;
+    const float dt = 1.0f / static_cast<float>(rate);
+    float height = 0.0f;
+    float peak = 0.0f;
+    for (int frame = 0; frame < 30 * rate; ++frame)
+    {
+        Velocity command{velocity.x, 20.0f, velocity.z};
+        BalanceGlide(energy, height, velocity, command, dt, false);
+        velocity = command;
+        height += velocity.y * dt;
+        peak = std::max(peak, height);
+    }
+    return peak;
 }
 
 int main()
@@ -80,4 +98,34 @@ int main()
             return 7;
         }
     }
+
+    const float fastClimb = GlideClimb(60, {30.0f, 0.0f, 0.0f});
+    if (GlideClimb(60, {4.0f, 0.0f, 0.0f}) != 0.0f ||
+        !(fastClimb > 5.0f && fastClimb < 23.0f) ||
+        GlideClimb(60, {4.0f, 18.0f, 0.0f}) < 4.0f)
+    {
+        return 8;
+    }
+
+    for (const int rate : rates)
+    {
+        if (std::abs(GlideClimb(rate, {30.0f, 0.0f, 0.0f}) - fastClimb) > 0.7f)
+            return 9;
+    }
+
+    GlideEnergy energy;
+    Velocity lifted{14.0f, 10.0f, 0.0f};
+    BalanceGlide(energy, 50.0f, lifted, lifted, dt, true);
+    if (lifted.x != 14.0f || lifted.y != 10.0f || energy.ceiling <= 50.0f)
+        return 10;
+
+    Velocity steered{10.0f, -5.0f, 5.0f};
+    BalanceGlide(energy, 50.0f, lifted, steered, dt, false);
+    if (steered.x != 10.0f || steered.y != -5.0f || steered.z != 5.0f)
+        return 11;
+
+    Velocity overshot = lifted;
+    BalanceGlide(energy, 1000.0f, lifted, overshot, dt, false);
+    if (overshot.y < -1.5f || overshot.y > 0.0f)
+        return 12;
 }

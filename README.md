@@ -2,7 +2,7 @@
 
 Preserves forward momentum when Rico opens the parachute mid-grapple. Supports the Win32 Steam executable 1.0.0.2.
 
-The 2.0 preview adds `RopeGrapple=1` for grappling with the canopy already open. A reeling rope pulls Rico toward a fixed world anchor while preserving the swing around it. The preview uses the game's simulation timestep and releases based on Rico's position and movement around the anchor. The option defaults to off.
+The 2.0 preview adds `RopeGrapple=1` for grappling with the canopy already open. A reeling rope pulls Rico toward a fixed world anchor while preserving the swing around it. The preview uses the game's simulation timestep and releases based on Rico's position and movement around the anchor. The option defaults to off. `BalancedGlide=1` makes cable-free climbing spend forward speed. It also defaults to off.
 
 JC2 can consume a glide command before the controller submits another. On those physics steps, the fix uses Rico's current forward velocity. The correction starts at a mid-reel launch and ends when the canopy closes or the character leaves Havok's Flying state. The game still controls fresh glide commands, lateral steering and vertical movement.
 
@@ -16,5 +16,5 @@ See [installation and test steps](INSTALL.md).
 cmake -S . -B build -A Win32
 cmake --build build --config Release
 ctest --test-dir build -C Release --output-on-failure
-cmake --install build --config Release --prefix releases/2.0.0-preview.4
+cmake --install build --config Release --prefix releases/2.0.0-preview.5
 ```

@@ -1,5 +1,6 @@
 #include "Momentum.h"
 
+#include <initializer_list>
 #include <limits>
 
 int main()
@@ -52,6 +53,22 @@ int main()
     const Velocity forward{1.0f, 0.0f, 0.0f};
     if (KeepIncomingGlide(braking, forward) || KeepIncomingGlide(waiting, forward))
         return 10;
+
+    // Between native glide updates, the result must be independent of the number of physics steps.
+    for (const int rate : {30, 60, 120, 144, 240})
+    {
+        Velocity current{28.0f, 4.0f, 0.0f};
+        for (int frame = 0; frame < rate; ++frame)
+        {
+            if (frame == rate / 2)
+                current.x = 8.0f;
+
+            Velocity requested{current.x - 1.0f / static_cast<float>(rate), -3.0f, 0.0f};
+            if (!KeepIncomingGlide(requested, current) || requested.x != current.x || requested.y != -3.0f)
+                return 11;
+            current = requested;
+        }
+    }
 
     return 0;
 }

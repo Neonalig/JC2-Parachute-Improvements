@@ -51,6 +51,7 @@ struct Handoff
     Velocity beforeDetach;
     Velocity submitted;
     ULONGLONG submittedAt;
+    unsigned launchId;
     bool pendingSample;
     bool pendingGlide;
     bool traceActive;
@@ -65,6 +66,7 @@ struct Handoff
 struct PhysicsTrace
 {
     void* context;
+    unsigned launchId;
     ULONGLONG startedAt;
     ULONGLONG commandAt;
     ULONGLONG nextSampleMs;
@@ -79,7 +81,7 @@ PhysicsTrace physicsTrace{};
 const BYTE* image;
 HANDLE logFile = INVALID_HANDLE_VALUE;
 volatile LONG initialized;
-Mode mode = Mode::PreRelease;
+Mode mode = Mode::GlideCarry;
 bool loggingEnabled;
 thread_local Handoff handoff{};
 thread_local float glideTimestep;
@@ -118,7 +120,7 @@ void LoadSettings()
     loggingEnabled = GetPrivateProfileIntW(L"Momentum", L"Logging", 0, path) == 1;
 
     wchar_t value[32];
-    GetPrivateProfileStringW(L"Momentum", L"Mode", L"PreRelease", value, ARRAYSIZE(value), path);
+    GetPrivateProfileStringW(L"Momentum", L"Mode", L"GlideCarry", value, ARRAYSIZE(value), path);
     if (loggingEnabled && wcscpy_s(filename, capacity, L"JC2ParachuteMomentumFix.log") == 0)
     {
         logFile = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS,
@@ -130,10 +132,10 @@ void LoadSettings()
         mode = Mode::Native;
         Log("Momentum mode: Native.\r\n");
     }
-    else if (_wcsicmp(value, L"GlideCarry") == 0)
+    else if (_wcsicmp(value, L"PreRelease") == 0)
     {
-        mode = Mode::GlideCarry;
-        Log("Momentum mode: GlideCarry.\r\n");
+        mode = Mode::PreRelease;
+        Log("Momentum mode: PreRelease.\r\n");
     }
     else if (_wcsicmp(value, L"Threshold") == 0)
     {
@@ -142,9 +144,9 @@ void LoadSettings()
     }
     else
     {
-        if (_wcsicmp(value, L"PreRelease") != 0)
-            Log("Unrecognized momentum mode.\r\n");
-        Log("Momentum mode: PreRelease.\r\n");
+        if (_wcsicmp(value, L"GlideCarry") != 0)
+            Log("Unrecognized momentum mode. Using GlideCarry.\r\n");
+        Log("Momentum mode: GlideCarry.\r\n");
     }
 }
 
@@ -199,7 +201,7 @@ void __fastcall TraceCharacterState(void* context, void*, BYTE* input, Velocity*
     if (context == trace.context)
         physicsTrace.commandPending = false;
     ReleaseSRWLockExclusive(&physicsTraceLock);
-    const ULONGLONG now = GetTickCount64();
+    const ULONGLONG now = loggingEnabled ? GetTickCount64() : 0;
     const ULONGLONG elapsed = now - trace.startedAt;
     const bool sample = loggingEnabled && elapsed <= kTraceWindowMs;
     if (context != trace.context || (!sample && !trace.canopy))
@@ -215,7 +217,7 @@ void __fastcall TraceCharacterState(void* context, void*, BYTE* input, Velocity*
     if (trace.canopy && flying != trace.sawFlying)
     {
         AcquireSRWLockExclusive(&physicsTraceLock);
-        if (physicsTrace.context == context && physicsTrace.startedAt == trace.startedAt &&
+        if (physicsTrace.context == context && physicsTrace.launchId == trace.launchId &&
             physicsTrace.canopy == trace.canopy)
         {
             if (flying)
@@ -244,7 +246,7 @@ void __fastcall TraceCharacterState(void* context, void*, BYTE* input, Velocity*
         return;
 
     AcquireSRWLockExclusive(&physicsTraceLock);
-    if (physicsTrace.context == context && physicsTrace.startedAt == trace.startedAt)
+    if (physicsTrace.context == context && physicsTrace.launchId == trace.launchId)
         physicsTrace.nextSampleMs = elapsed + kTraceIntervalMs;
     ReleaseSRWLockExclusive(&physicsTraceLock);
 
@@ -307,19 +309,21 @@ void __fastcall SubmitLaunchVelocity(void* character, void*, const Velocity* vel
 
     handoff.character = character;
     handoff.submitted = *velocity;
-    handoff.submittedAt = GetTickCount64();
+    handoff.submittedAt = loggingEnabled || mode == Mode::Threshold ? GetTickCount64() : 0;
     handoff.pendingGlide = loggingEnabled || mode == Mode::Threshold;
-    handoff.traceActive = loggingEnabled || mode == Mode::GlideCarry;
+    handoff.traceActive = loggingEnabled;
     handoff.traceSample = false;
     handoff.nextTraceMs = 0;
     handoff.previousOutput = loggingEnabled ? HorizontalSpeed(*velocity) : 0.0f;
-    if (handoff.traceActive)
+    if (loggingEnabled || mode == Mode::GlideCarry)
     {
         const auto* physics = ReadField<const BYTE*>(character, kPhysicsCharacterOffset);
         void* context = physics ? ReadField<void*>(physics, kHavokContextOffset) : nullptr;
         const void* canopy = mode == Mode::GlideCarry ? GetCanopy(static_cast<const BYTE*>(character)) : nullptr;
         AcquireSRWLockExclusive(&physicsTraceLock);
-        physicsTrace = {context, handoff.submittedAt, handoff.submittedAt, 0, *velocity, true, false, canopy};
+        handoff.launchId = physicsTrace.launchId + 1;
+        physicsTrace = {context, handoff.launchId, handoff.submittedAt, handoff.submittedAt, 0,
+                        *velocity, true, false, canopy};
         ReleaseSRWLockExclusive(&physicsTraceLock);
         if (mode == Mode::GlideCarry)
             Log(canopy ? "GlideCarry armed for the launched canopy.\r\n" : "GlideCarry found no launched canopy.\r\n");
@@ -383,9 +387,9 @@ void __fastcall SubmitGlideVelocity(void* character, void*, const Velocity* velo
     if (handoff.character != character || (!handoff.traceActive && mode != Mode::GlideCarry))
         return;
 
-    const ULONGLONG commandAt = GetTickCount64();
+    const ULONGLONG commandAt = loggingEnabled ? GetTickCount64() : 0;
     AcquireSRWLockExclusive(&physicsTraceLock);
-    if (physicsTrace.startedAt == handoff.submittedAt)
+    if (physicsTrace.launchId == handoff.launchId)
     {
         physicsTrace.commandAt = commandAt;
         physicsTrace.command = *velocity;
@@ -546,6 +550,8 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
         return;
 
     LoadSettings();
+    if (mode == Mode::Native && !loggingEnabled)
+        return;
     image = reinterpret_cast<const BYTE*>(GetModuleHandleW(nullptr));
     if (!image || !SupportedImage())
     {
@@ -553,6 +559,6 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
         return;
     }
 
-    Log(Install() ? "JC2 Parachute Momentum Fix 0.2.8 preview: hooks installed.\r\n"
+    Log(Install() ? "JC2 Parachute Momentum Fix " JC2_FIX_VERSION " hooks installed.\r\n"
                   : "JC2 Parachute Momentum Fix: unable to change code protection.\r\n");
 }

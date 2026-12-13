@@ -9,16 +9,15 @@
 
 Set `Mode` under `[Momentum]` in the INI and restart the game.
 
-- `PreRelease` feeds the game's launch calculation the horizontal sample taken before release, with no cutoff. This is the default.
-- `Native` keeps the game's original momentum.
-- `GlideCarry` preserves live forward momentum between updates while the parachute is active after a mid-reel launch. This fix is a preview.
-- `Threshold` uses the previous preview's 50% recovery check at release and on the first glide update.
+- `GlideCarry` preserves forward momentum between physics updates after a mid-reel launch. This is the default.
+- `Native` keeps the game's original momentum for comparison.
+- `PreRelease` uses the horizontal velocity sampled before grapple release.
+- `Threshold` uses the earlier preview's 50% recovery check at release and on the first glide update.
 
 # Test
 
-1. Set `Logging=1` and start the game. At 120 FPS or higher, grapple across flat ground and open the chute mid-reel. Repeat several times using the same anchor and release point.
-2. Compare `Native` and `GlideCarry` at the same FPS. Run `Native` again with `/frameratecap=60` and, if needed, `/frameratecap=30` in Steam launch options.
-3. Also try opening the chute in freefall and grappling with the chute already open.
-4. Save the log from each run before restarting. Include the observed FPS and whether Rico carried forward or stalled.
+1. At your usual FPS, grapple across flat ground and open the chute mid-reel. Repeat from the same spot with `/frameratecap=60` in Steam launch options.
+2. Check that steering, closing the chute and opening it again in freefall still feel normal. Try grappling with the chute already open and landing after a glide.
+3. To report an issue, retry with `Logging=1` and save `JC2ParachuteMomentumFix.log` before restarting. Include the FPS, the action and any other grapple or parachute mods in use.
 
 To uninstall, exit the game and remove `JC2ParachuteMomentumFix.asi` and `JC2ParachuteMomentumFix.ini`.

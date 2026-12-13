@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(JC2ParachuteMomentumFix VERSION 0.2.8 LANGUAGES CXX)
+project(JC2ParachuteMomentumFix VERSION 1.0.0 LANGUAGES CXX)
 
 if(NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 4)
     message(FATAL_ERROR "Build with MSVC for Win32.")
@@ -11,7 +11,8 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 add_compile_options(/W4 /WX /permissive-)
 
 add_library(JC2ParachuteMomentumFix MODULE src/Plugin.cpp)
-target_compile_definitions(JC2ParachuteMomentumFix PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_compile_definitions(JC2ParachuteMomentumFix PRIVATE
+    WIN32_LEAN_AND_MEAN NOMINMAX JC2_FIX_VERSION="${PROJECT_VERSION}")
 set_target_properties(JC2ParachuteMomentumFix PROPERTIES SUFFIX ".asi")
 install(TARGETS JC2ParachuteMomentumFix LIBRARY DESTINATION .)
 install(FILES INSTALL.md JC2ParachuteMomentumFix.ini DESTINATION .)

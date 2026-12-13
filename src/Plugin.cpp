@@ -183,7 +183,7 @@ volatile LONG initialized;
 Mode mode = Mode::GlideCarry;
 bool loggingEnabled;
 bool ropeEnabled;
-bool balancedGlide;
+bool balancedGlideRequested;
 volatile LONG reelGuardAttempted;
 std::atomic<PlayerAim> nextPlayerAim{};
 thread_local Handoff handoff{};
@@ -215,6 +215,11 @@ void Log(const char* line)
     WriteFile(logFile, line, static_cast<DWORD>(std::strlen(line)), &written, nullptr);
 }
 
+bool BalancedGlideActive()
+{
+    return ropeEnabled && balancedGlideRequested;
+}
+
 void LoadSettings()
 {
     wchar_t path[MAX_PATH];
@@ -233,7 +238,7 @@ void LoadSettings()
 
     loggingEnabled = GetPrivateProfileIntW(L"Momentum", L"Logging", 0, path) == 1;
     ropeEnabled = GetPrivateProfileIntW(L"Momentum", L"RopeGrapple", 0, path) == 1;
-    balancedGlide = GetPrivateProfileIntW(L"Momentum", L"BalancedGlide", 0, path) == 1;
+    balancedGlideRequested = GetPrivateProfileIntW(L"Momentum", L"BalancedGlide", 1, path) == 1;
 
     wchar_t value[32];
     GetPrivateProfileStringW(L"Momentum", L"Mode", L"GlideCarry", value, ARRAYSIZE(value), path);
@@ -242,9 +247,6 @@ void LoadSettings()
         logFile = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS,
                               FILE_ATTRIBUTE_NORMAL, nullptr);
     }
-
-    Log(ropeEnabled ? "Parachute rope grappling is enabled.\r\n" : "Parachute rope grappling is disabled.\r\n");
-    Log(balancedGlide ? "Balanced free glide is enabled.\r\n" : "Balanced free glide is disabled.\r\n");
 
     if (_wcsicmp(value, L"Native") == 0)
     {
@@ -301,7 +303,7 @@ TrackedRope TakeRope(const void* canopy)
 
 void EndGlide(void* canopy, const char* event, const void* caller)
 {
-    if (balancedGlide)
+    if (BalancedGlideActive())
     {
         AcquireSRWLockExclusive(&glideEnergyLock);
         if (energyCanopy == canopy)
@@ -494,12 +496,12 @@ void __fastcall SubmitLaunchVelocity(void* character, void*, const Velocity* vel
 float __fastcall CaptureGlideTimestep(void* clock, void*, bool unscaled)
 {
     const float timestep = reinterpret_cast<ReadTimestep>(image + kReadTimestepRva)(clock, unscaled);
-    if (ropeEnabled || balancedGlide)
+    if (ropeEnabled)
     {
         ropeStep = {};
         glideInputCharacter = nullptr;
     }
-    if (ropeEnabled || balancedGlide || (loggingEnabled && handoff.traceActive))
+    if (ropeEnabled || (loggingEnabled && handoff.traceActive))
         glideTimestep = timestep;
     return timestep;
 }
@@ -509,7 +511,7 @@ void InstallReelGuard(const BYTE* character);
 Velocity* __fastcall ReadFirstGlideVelocity(void* character, void*, Velocity* velocity)
 {
     auto* result = reinterpret_cast<ReadVelocity>(image + kReadVelocityRva)(character, velocity);
-    if (ropeEnabled || balancedGlide)
+    if (ropeEnabled)
     {
         ropeStep.character = static_cast<const BYTE*>(character);
         ropeStep.velocity = *velocity;
@@ -1298,7 +1300,7 @@ void LimitFreeGlide(const void* character, Velocity& command)
 void __fastcall SubmitGlideVelocity(void* character, void*, const Velocity* velocity)
 {
     Velocity balanced;
-    if (balancedGlide)
+    if (BalancedGlideActive())
     {
         balanced = *velocity;
         LimitFreeGlide(character, balanced);
@@ -1428,7 +1430,7 @@ bool SupportedImage()
         }
     }
 
-    return (mode != Mode::GlideCarry && !ropeEnabled && !balancedGlide) ||
+    return (mode != Mode::GlideCarry && !ropeEnabled) ||
            (ReadField<const BYTE*>(image, kCanopyCloseSlotRva) == image + kCanopyCloseRva &&
             ReadField<const BYTE*>(image, kCanopyCloseSlotRva + sizeof(void*)) == image + kCanopyCloseNowRva);
 }
@@ -1464,7 +1466,7 @@ bool Install()
         }
     }
 
-    if (mode == Mode::GlideCarry || ropeEnabled || balancedGlide)
+    if (mode == Mode::GlideCarry || ropeEnabled)
     {
         auto* slots = reinterpret_cast<void* volatile*>(const_cast<BYTE*>(image + kCanopyCloseSlotRva));
         DWORD oldProtection;
@@ -1513,7 +1515,7 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
         return;
 
     LoadSettings();
-    if (mode == Mode::Native && !loggingEnabled && !ropeEnabled && !balancedGlide)
+    if (mode == Mode::Native && !loggingEnabled && !ropeEnabled)
         return;
     image = reinterpret_cast<const BYTE*>(GetModuleHandleW(nullptr));
     if (!image || !SupportedImage())
@@ -1522,6 +1524,8 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
         return;
     }
 
+    Log(ropeEnabled ? "Parachute rope grappling is enabled.\r\n" : "Parachute rope grappling is disabled.\r\n");
+    Log(BalancedGlideActive() ? "Balanced free glide is enabled.\r\n" : "Balanced free glide is disabled.\r\n");
     Log(Install() ? "JC2 Parachute Momentum Fix " JC2_FIX_VERSION " hooks installed.\r\n"
                   : "JC2 Parachute Momentum Fix: unable to change code protection.\r\n");
 }

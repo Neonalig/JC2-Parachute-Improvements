@@ -1,0 +1,220 @@
+#include "Momentum.h"
+
+#include <Windows.h>
+
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <cwchar>
+
+namespace
+{
+constexpr DWORD kImageTimestamp = 0x4C1B5791;
+constexpr DWORD kImageSize = 0x10D2000;
+constexpr DWORD kDetachRva = 0x33A670;
+constexpr DWORD kReadVelocityRva = 0x4A0BD0;
+constexpr DWORD kWriteVelocityRva = 0x467FA0;
+constexpr DWORD kCharacterInterfaceOffset = 0xF0;
+constexpr ULONGLONG kHandoffWindowMs = 100;
+
+using Detach = bool(__thiscall*)(void*, int);
+using ReadVelocity = Velocity*(__thiscall*)(void*, Velocity*);
+using WriteVelocity = void(__thiscall*)(void*, const Velocity*);
+
+struct Handoff
+{
+    void* character;
+    Velocity beforeDetach;
+    Velocity submitted;
+    ULONGLONG submittedAt;
+    bool pendingSample;
+    bool pendingGlide;
+};
+
+const BYTE* image;
+HANDLE logFile = INVALID_HANDLE_VALUE;
+volatile LONG initialized;
+thread_local Handoff handoff{};
+
+void Log(const char* line)
+{
+    if (logFile == INVALID_HANDLE_VALUE)
+    {
+        OutputDebugStringA(line);
+        return;
+    }
+
+    DWORD written;
+    WriteFile(logFile, line, static_cast<DWORD>(std::strlen(line)), &written, nullptr);
+}
+
+void OpenLog()
+{
+    wchar_t path[MAX_PATH];
+    const DWORD length = GetModuleFileNameW(nullptr, path, ARRAYSIZE(path));
+    if (length == 0 || length >= ARRAYSIZE(path))
+        return;
+
+    wchar_t* separator = std::wcsrchr(path, L'\\');
+    if (!separator || wcscpy_s(separator + 1, ARRAYSIZE(path) - (separator + 1 - path),
+                               L"JC2ParachuteMomentumFix.log") != 0)
+    {
+        return;
+    }
+
+    logFile = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS,
+                          FILE_ATTRIBUTE_NORMAL, nullptr);
+}
+
+bool __fastcall CaptureBeforeDetach(void* owner, void*, int reason)
+{
+    auto* character = static_cast<BYTE*>(owner) + kCharacterInterfaceOffset;
+    handoff = {};
+    handoff.character = character;
+    reinterpret_cast<ReadVelocity>(image + kReadVelocityRva)(character, &handoff.beforeDetach);
+    handoff.pendingSample = true;
+    return reinterpret_cast<Detach>(image + kDetachRva)(owner, reason);
+}
+
+Velocity* __fastcall ReadLaunchVelocity(void* character, void*, Velocity* velocity)
+{
+    auto* result = reinterpret_cast<ReadVelocity>(image + kReadVelocityRva)(character, velocity);
+    if (handoff.character == character && handoff.pendingSample)
+    {
+        handoff.pendingSample = false;
+        const float afterDetach = HorizontalSpeed(*velocity);
+        const bool restored = RestoreHorizontal(*velocity, handoff.beforeDetach);
+        char line[192];
+        std::snprintf(line, sizeof(line),
+                      "Slingshot input horizontal speed: before release %.2f, after %.2f, used %.2f%s.\r\n",
+                      HorizontalSpeed(handoff.beforeDetach), afterDetach, HorizontalSpeed(*velocity),
+                      restored ? " (restored)" : "");
+        Log(line);
+    }
+    return result;
+}
+
+void __fastcall SubmitLaunchVelocity(void* character, void*, const Velocity* velocity)
+{
+    reinterpret_cast<WriteVelocity>(image + kWriteVelocityRva)(character, velocity);
+    handoff.character = character;
+    handoff.submitted = *velocity;
+    handoff.submittedAt = GetTickCount64();
+    handoff.pendingGlide = true;
+}
+
+Velocity* __fastcall ReadFirstGlideVelocity(void* character, void*, Velocity* velocity)
+{
+    auto* result = reinterpret_cast<ReadVelocity>(image + kReadVelocityRva)(character, velocity);
+    if (handoff.character == character && handoff.pendingGlide)
+    {
+        handoff.pendingGlide = false;
+        const ULONGLONG elapsed = GetTickCount64() - handoff.submittedAt;
+        const float native = HorizontalSpeed(*velocity);
+        const bool restored = elapsed <= kHandoffWindowMs && RestoreHorizontal(*velocity, handoff.submitted);
+        char line[208];
+        std::snprintf(line, sizeof(line),
+                      "First glide horizontal speed: launch %.2f, observed %.2f, used %.2f after %llu ms%s.\r\n",
+                      HorizontalSpeed(handoff.submitted), native, HorizontalSpeed(*velocity), elapsed,
+                      restored ? " (restored)" : "");
+        Log(line);
+    }
+    return result;
+}
+
+struct CallPatch
+{
+    DWORD startRva;
+    size_t callOffset;
+    BYTE expected[22];
+    std::uintptr_t replacement;
+};
+
+const CallPatch patches[] = {
+    {0x181A54, 4, {0x6A, 0x00, 0x8B, 0xCE, 0xE8, 0x13, 0x8C, 0x1B, 0x00, 0x8B, 0xCE,
+                   0xE8, 0x1C, 0xDF, 0x04, 0x00, 0x8B, 0x80, 0xCC, 0x00, 0x00, 0x00},
+     reinterpret_cast<std::uintptr_t>(&CaptureBeforeDetach)},
+    {0x181B51, 15, {0x8D, 0x4D, 0xE4, 0x51, 0x8D, 0x8E, 0xF0, 0x00, 0x00, 0x00, 0xF3,
+                    0x0F, 0x11, 0x40, 0x28, 0xE8, 0x6B, 0xF0, 0x31, 0x00, 0xF3, 0x0F},
+     reinterpret_cast<std::uintptr_t>(&ReadLaunchVelocity)},
+    {0x181CB6, 14, {0xF3, 0x0F, 0x11, 0x08, 0xF3, 0x0F, 0x11, 0x40, 0x04, 0xF3, 0x0F,
+                    0x11, 0x50, 0x08, 0xE8, 0xD7, 0x62, 0x2E, 0x00, 0xC7, 0x86, 0x74},
+     reinterpret_cast<std::uintptr_t>(&SubmitLaunchVelocity)},
+    {0x1A9A24, 13, {0x8D, 0x95, 0x88, 0xFE, 0xFF, 0xFF, 0x8D, 0x8F, 0xF0, 0x00, 0x00,
+                    0x00, 0x52, 0xE8, 0x9A, 0x71, 0x2F, 0x00, 0x0F, 0x57, 0xC0, 0x8B},
+     reinterpret_cast<std::uintptr_t>(&ReadFirstGlideVelocity)},
+};
+
+bool SupportedImage()
+{
+    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(image);
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew < static_cast<LONG>(sizeof(*dos)) ||
+        dos->e_lfanew > 0x1000 - static_cast<LONG>(sizeof(IMAGE_NT_HEADERS32)))
+    {
+        return false;
+    }
+
+    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS32*>(image + dos->e_lfanew);
+    if (nt->Signature != IMAGE_NT_SIGNATURE || nt->FileHeader.Machine != IMAGE_FILE_MACHINE_I386 ||
+        nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR32_MAGIC ||
+        nt->FileHeader.TimeDateStamp != kImageTimestamp || nt->OptionalHeader.SizeOfImage != kImageSize)
+    {
+        return false;
+    }
+
+    for (const auto& patch : patches)
+    {
+        if (std::memcmp(image + patch.startRva, patch.expected, sizeof(patch.expected)) != 0)
+            return false;
+    }
+    return true;
+}
+
+bool Install()
+{
+    auto* action = const_cast<BYTE*>(image + 0x181000);
+    auto* controller = const_cast<BYTE*>(image + 0x1A9000);
+    constexpr SIZE_T pageSize = 0x1000;
+    DWORD oldAction;
+    if (!VirtualProtect(action, pageSize, PAGE_EXECUTE_READWRITE, &oldAction))
+        return false;
+
+    DWORD oldController;
+    if (!VirtualProtect(controller, pageSize, PAGE_EXECUTE_READWRITE, &oldController))
+    {
+        VirtualProtect(action, pageSize, oldAction, &oldAction);
+        return false;
+    }
+
+    for (const auto& patch : patches)
+    {
+        auto* call = const_cast<BYTE*>(image + patch.startRva + patch.callOffset);
+        const auto displacement = static_cast<std::uint32_t>(
+            patch.replacement - reinterpret_cast<std::uintptr_t>(call + 5));
+        std::memcpy(call + 1, &displacement, sizeof(displacement));
+    }
+
+    FlushInstructionCache(GetCurrentProcess(), action, pageSize);
+    FlushInstructionCache(GetCurrentProcess(), controller, pageSize);
+    VirtualProtect(controller, pageSize, oldController, &oldController);
+    VirtualProtect(action, pageSize, oldAction, &oldAction);
+    return true;
+}
+}
+
+extern "C" __declspec(dllexport) void __cdecl InitializeASI()
+{
+    if (InterlockedExchange(&initialized, 1) != 0)
+        return;
+
+    OpenLog();
+    image = reinterpret_cast<const BYTE*>(GetModuleHandleW(nullptr));
+    if (!image || !SupportedImage())
+    {
+        Log("JC2 Parachute Momentum Fix: unsupported executable or overlapping patch.\r\n");
+        return;
+    }
+
+    Log(Install() ? "JC2 Parachute Momentum Fix 0.1.0 preview: hooks installed.\r\n"
+                  : "JC2 Parachute Momentum Fix: unable to change code protection.\r\n");
+}

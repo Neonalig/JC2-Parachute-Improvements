@@ -1,0 +1,24 @@
+cmake_minimum_required(VERSION 3.21)
+project(JC2ParachuteMomentumFix VERSION 0.1.0 LANGUAGES CXX)
+
+if(NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 4)
+    message(FATAL_ERROR "Build with MSVC for Win32.")
+endif()
+
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+add_compile_options(/W4 /WX /permissive-)
+
+add_library(JC2ParachuteMomentumFix MODULE src/Plugin.cpp)
+target_compile_definitions(JC2ParachuteMomentumFix PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+set_target_properties(JC2ParachuteMomentumFix PROPERTIES SUFFIX ".asi")
+install(TARGETS JC2ParachuteMomentumFix LIBRARY DESTINATION .)
+install(FILES INSTALL.md DESTINATION .)
+
+include(CTest)
+if(BUILD_TESTING)
+    add_executable(MomentumTests tests/MomentumTests.cpp)
+    target_include_directories(MomentumTests PRIVATE src)
+    add_test(NAME MomentumTests COMMAND MomentumTests)
+endif()

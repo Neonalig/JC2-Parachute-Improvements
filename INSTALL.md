@@ -11,7 +11,7 @@ Set `Mode` under `[Momentum]` in the INI and restart the game.
 
 - `PreRelease` feeds the game's launch calculation the horizontal sample taken before release, with no cutoff. This is the default.
 - `Native` keeps the game's original momentum.
-- `GlideCarry` keeps the last horizontal glide command between updates during the launch. This fix is a preview.
+- `GlideCarry` preserves live forward momentum between updates while the parachute is active after a mid-reel launch. This fix is a preview.
 - `Threshold` uses the previous preview's 50% recovery check at release and on the first glide update.
 
 # Test

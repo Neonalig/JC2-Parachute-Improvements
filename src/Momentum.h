@@ -24,19 +24,22 @@ inline bool UseHorizontalSample(Velocity& current, const Velocity& saved)
     return true;
 }
 
-inline bool CarryGlideCommand(Velocity& requested, const Velocity& incoming, const Velocity& command)
+inline bool KeepIncomingGlide(Velocity& requested, const Velocity& incoming)
 {
-    const float speed = HorizontalSpeed(command);
-    if (!std::isfinite(speed) || speed < 2.0f)
+    const float speed = HorizontalSpeed(incoming);
+    if (!std::isfinite(speed) || speed == 0.0f)
         return false;
 
-    const float incomingError = std::hypot(incoming.x - command.x, incoming.z - command.z);
-    const float requestedSpeed = HorizontalSpeed(requested);
-    const float requestedAlongCommand = (requested.x * command.x + requested.z * command.z) / speed;
-    if (!(incomingError <= 2.0f && requestedSpeed < speed && requestedAlongCommand >= 0.0f))
+    const float alongX = incoming.x / speed;
+    const float alongZ = incoming.z / speed;
+    const float projected = requested.x * alongX + requested.z * alongZ;
+    if (!(projected >= 0.0f && projected < speed))
         return false;
 
-    return UseHorizontalSample(requested, command);
+    const float missing = speed - projected;
+    requested.x += alongX * missing;
+    requested.z += alongZ * missing;
+    return true;
 }
 
 inline bool RestoreHorizontal(Velocity& current, const Velocity& saved)

@@ -37,20 +37,20 @@ int main()
     if (!UseHorizontalSample(partial, {}) || partial.x != 0.0f || partial.z != 0.0f || partial.y != 4.0f)
         return 7;
 
-    Velocity waiting{9.0f, -2.0f, -12.0f};
-    if (!CarryGlideCommand(waiting, {11.9f, 4.0f, -15.9f}, launch) ||
-        waiting.x != launch.x || waiting.z != launch.z || waiting.y != -2.0f)
+    Velocity waiting{5.0f, -2.0f, 3.0f};
+    if (!KeepIncomingGlide(waiting, {8.0f, 4.0f, 0.0f}) ||
+        waiting.x != 8.0f || waiting.z != 3.0f || waiting.y != -2.0f)
     {
         return 8;
     }
 
     Velocity blocked{};
-    if (CarryGlideCommand(blocked, {3.0f, 4.0f, -4.0f}, launch) ||
-        CarryGlideCommand(blocked, {invalid, 0.0f, 0.0f}, launch))
+    if (KeepIncomingGlide(blocked, {}) || KeepIncomingGlide(blocked, {invalid, 0.0f, 0.0f}))
         return 9;
 
     Velocity braking{-1.0f, -2.0f, 0.0f};
-    if (CarryGlideCommand(braking, launch, launch) || CarryGlideCommand(waiting, launch, launch))
+    const Velocity forward{1.0f, 0.0f, 0.0f};
+    if (KeepIncomingGlide(braking, forward) || KeepIncomingGlide(waiting, forward))
         return 10;
 
     return 0;

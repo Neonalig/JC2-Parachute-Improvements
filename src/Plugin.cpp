@@ -44,11 +44,15 @@ const BYTE* image;
 HANDLE logFile = INVALID_HANDLE_VALUE;
 volatile LONG initialized;
 Mode mode = Mode::PreRelease;
+bool loggingEnabled;
 thread_local Handoff handoff{};
 thread_local float glideTimestep;
 
 void Log(const char* line)
 {
+    if (!loggingEnabled)
+        return;
+
     if (logFile == INVALID_HANDLE_VALUE)
     {
         OutputDebugStringA(line);
@@ -72,17 +76,19 @@ void LoadSettings()
 
     wchar_t* filename = separator + 1;
     const size_t capacity = ARRAYSIZE(path) - (filename - path);
-    if (wcscpy_s(filename, capacity, L"JC2ParachuteMomentumFix.log") == 0)
+    if (wcscpy_s(filename, capacity, L"JC2ParachuteMomentumFix.ini") != 0)
+        return;
+
+    loggingEnabled = GetPrivateProfileIntW(L"Momentum", L"Logging", 0, path) == 1;
+
+    wchar_t value[32];
+    GetPrivateProfileStringW(L"Momentum", L"Mode", L"PreRelease", value, ARRAYSIZE(value), path);
+    if (loggingEnabled && wcscpy_s(filename, capacity, L"JC2ParachuteMomentumFix.log") == 0)
     {
         logFile = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS,
                               FILE_ATTRIBUTE_NORMAL, nullptr);
     }
 
-    if (wcscpy_s(filename, capacity, L"JC2ParachuteMomentumFix.ini") != 0)
-        return;
-
-    wchar_t value[32];
-    GetPrivateProfileStringW(L"Momentum", L"Mode", L"PreRelease", value, ARRAYSIZE(value), path);
     if (_wcsicmp(value, L"Native") == 0)
     {
         mode = Mode::Native;
@@ -103,6 +109,9 @@ void LoadSettings()
 
 bool __fastcall CaptureBeforeDetach(void* owner, void*, int reason)
 {
+    if (!loggingEnabled && mode == Mode::Native)
+        return reinterpret_cast<Detach>(image + kDetachRva)(owner, reason);
+
     auto* character = static_cast<BYTE*>(owner) + kCharacterInterfaceOffset;
     handoff = {};
     handoff.character = character;
@@ -117,12 +126,15 @@ Velocity* __fastcall ReadLaunchVelocity(void* character, void*, Velocity* veloci
     if (handoff.character == character && handoff.pendingSample)
     {
         handoff.pendingSample = false;
-        const float afterDetach = HorizontalSpeed(*velocity);
+        const float afterDetach = loggingEnabled ? HorizontalSpeed(*velocity) : 0.0f;
         bool replaced = false;
         if (mode == Mode::PreRelease)
             replaced = UseHorizontalSample(*velocity, handoff.beforeDetach);
         else if (mode == Mode::Threshold)
             replaced = RestoreHorizontal(*velocity, handoff.beforeDetach);
+        if (!loggingEnabled)
+            return result;
+
         char line[192];
         std::snprintf(line, sizeof(line),
                       "Slingshot input horizontal speed: before release %.2f, after %.2f, used %.2f%s.\r\n",
@@ -136,6 +148,9 @@ Velocity* __fastcall ReadLaunchVelocity(void* character, void*, Velocity* veloci
 void __fastcall SubmitLaunchVelocity(void* character, void*, const Velocity* velocity)
 {
     reinterpret_cast<WriteVelocity>(image + kWriteVelocityRva)(character, velocity);
+    if (!loggingEnabled && mode != Mode::Threshold)
+        return;
+
     handoff.character = character;
     handoff.submitted = *velocity;
     handoff.submittedAt = GetTickCount64();
@@ -145,7 +160,7 @@ void __fastcall SubmitLaunchVelocity(void* character, void*, const Velocity* vel
 float __fastcall CaptureGlideTimestep(void* clock, void*, bool unscaled)
 {
     const float timestep = reinterpret_cast<ReadTimestep>(image + kReadTimestepRva)(clock, unscaled);
-    if (handoff.pendingGlide)
+    if (loggingEnabled && handoff.pendingGlide)
         glideTimestep = timestep;
     return timestep;
 }
@@ -157,9 +172,12 @@ Velocity* __fastcall ReadFirstGlideVelocity(void* character, void*, Velocity* ve
     {
         handoff.pendingGlide = false;
         const ULONGLONG elapsed = GetTickCount64() - handoff.submittedAt;
-        const float native = HorizontalSpeed(*velocity);
+        const float native = loggingEnabled ? HorizontalSpeed(*velocity) : 0.0f;
         const bool restored = mode == Mode::Threshold && elapsed <= kHandoffWindowMs &&
                               RestoreHorizontal(*velocity, handoff.submitted);
+        if (!loggingEnabled)
+            return result;
+
         char line[208];
         std::snprintf(line, sizeof(line),
                       "First glide horizontal speed: launch %.2f, observed %.2f, used %.2f. "
@@ -267,6 +285,6 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
         return;
     }
 
-    Log(Install() ? "JC2 Parachute Momentum Fix 0.2.0 preview: hooks installed.\r\n"
+    Log(Install() ? "JC2 Parachute Momentum Fix 0.2.1 preview: hooks installed.\r\n"
                   : "JC2 Parachute Momentum Fix: unable to change code protection.\r\n");
 }

@@ -16,6 +16,9 @@ constexpr DWORD kReadVelocityRva = 0x4A0BD0;
 constexpr DWORD kWriteVelocityRva = 0x467FA0;
 constexpr DWORD kReadTimestepRva = 0x0D3690;
 constexpr DWORD kNormalizeVelocityRva = 0x067EE0;
+constexpr DWORD kUpdateCharacterStateRva = 0x5C48A0;
+constexpr DWORD kPhysicsCharacterOffset = 0x140;
+constexpr DWORD kHavokContextOffset = 0x84;
 constexpr DWORD kCharacterInterfaceOffset = 0xF0;
 constexpr ULONGLONG kHandoffWindowMs = 100;
 constexpr ULONGLONG kTraceWindowMs = 1500;
@@ -26,6 +29,7 @@ using ReadVelocity = Velocity*(__thiscall*)(void*, Velocity*);
 using WriteVelocity = void(__thiscall*)(void*, const Velocity*);
 using ReadTimestep = float(__thiscall*)(void*, bool);
 using NormalizeVelocity = Velocity*(__thiscall*)(Velocity*);
+using UpdateCharacterState = void(__thiscall*)(void*, const BYTE*, Velocity*);
 
 enum class Mode
 {
@@ -51,6 +55,17 @@ struct Handoff
     float previousOutput;
 };
 
+struct PhysicsTrace
+{
+    void* context;
+    ULONGLONG startedAt;
+    ULONGLONG commandAt;
+    ULONGLONG nextSampleMs;
+    float commandSpeed;
+};
+
+SRWLOCK physicsTraceLock = SRWLOCK_INIT;
+PhysicsTrace physicsTrace{};
 const BYTE* image;
 HANDLE logFile = INVALID_HANDLE_VALUE;
 volatile LONG initialized;
@@ -118,6 +133,56 @@ void LoadSettings()
     }
 }
 
+template <typename Type>
+Type ReadField(const void* object, size_t offset)
+{
+    Type value;
+    std::memcpy(&value, static_cast<const BYTE*>(object) + offset, sizeof(value));
+    return value;
+}
+
+void __fastcall TraceCharacterState(void* context, void*, const BYTE* input, Velocity* output)
+{
+    const auto update = reinterpret_cast<UpdateCharacterState>(image + kUpdateCharacterStateRva);
+    if (!loggingEnabled)
+    {
+        update(context, input, output);
+        return;
+    }
+
+    const ULONGLONG now = GetTickCount64();
+    AcquireSRWLockShared(&physicsTraceLock);
+    const auto trace = physicsTrace;
+    ReleaseSRWLockShared(&physicsTraceLock);
+    const ULONGLONG elapsed = now - trace.startedAt;
+    if (context != trace.context || elapsed > kTraceWindowMs)
+    {
+        update(context, input, output);
+        return;
+    }
+
+    const DWORD before = ReadField<DWORD>(context, 0x10);
+    update(context, input, output);
+    const DWORD after = ReadField<DWORD>(context, 0x10);
+    if (before == after && elapsed < trace.nextSampleMs)
+        return;
+
+    AcquireSRWLockExclusive(&physicsTraceLock);
+    if (physicsTrace.context == context && physicsTrace.startedAt == trace.startedAt)
+        physicsTrace.nextSampleMs = elapsed + kTraceIntervalMs;
+    ReleaseSRWLockExclusive(&physicsTraceLock);
+
+    char line[256];
+    std::snprintf(line, sizeof(line),
+                  "Havok +%llu ms (step %.3f ms): state %lu->%lu, fly %u, "
+                  "last glide command %.2f (%llu ms old), requested %.2f, incoming %.2f, written %.2f.\r\n",
+                  elapsed, ReadField<float>(input, 0x88) * 1000.0, before, after,
+                  static_cast<unsigned>(ReadField<BYTE>(input, 0x40)), trace.commandSpeed, now - trace.commandAt,
+                  HorizontalSpeed(ReadField<Velocity>(input, 0x10)),
+                  HorizontalSpeed(ReadField<Velocity>(input, 0xA0)), HorizontalSpeed(*output));
+    Log(line);
+}
+
 bool __fastcall CaptureBeforeDetach(void* owner, void*, int reason)
 {
     if (!loggingEnabled && mode == Mode::Native)
@@ -170,6 +235,14 @@ void __fastcall SubmitLaunchVelocity(void* character, void*, const Velocity* vel
     handoff.traceSample = false;
     handoff.nextTraceMs = 0;
     handoff.previousOutput = loggingEnabled ? HorizontalSpeed(*velocity) : 0.0f;
+    if (loggingEnabled)
+    {
+        const auto* physics = ReadField<const BYTE*>(character, kPhysicsCharacterOffset);
+        void* context = physics ? ReadField<void*>(physics, kHavokContextOffset) : nullptr;
+        AcquireSRWLockExclusive(&physicsTraceLock);
+        physicsTrace = {context, handoff.submittedAt, handoff.submittedAt, 0, handoff.previousOutput};
+        ReleaseSRWLockExclusive(&physicsTraceLock);
+    }
 }
 
 float __fastcall CaptureGlideTimestep(void* clock, void*, bool unscaled)
@@ -230,6 +303,14 @@ void __fastcall SubmitGlideVelocity(void* character, void*, const Velocity* velo
         return;
 
     const float output = HorizontalSpeed(*velocity);
+    const ULONGLONG commandAt = GetTickCount64();
+    AcquireSRWLockExclusive(&physicsTraceLock);
+    if (physicsTrace.startedAt == handoff.submittedAt)
+    {
+        physicsTrace.commandAt = commandAt;
+        physicsTrace.commandSpeed = output;
+    }
+    ReleaseSRWLockExclusive(&physicsTraceLock);
     if (handoff.traceSample)
     {
         handoff.traceSample = false;
@@ -275,6 +356,9 @@ const CallPatch patches[] = {
     {0x1AB446, 15, {0x8D, 0x85, 0xA0, 0xFE, 0xFF, 0xFF, 0x8D, 0x9F, 0xF0, 0x00, 0x00,
                     0x00, 0x50, 0x8B, 0xCB, 0xE8, 0x46, 0xCB, 0x2B, 0x00, 0x8B, 0xB5},
      reinterpret_cast<std::uintptr_t>(&SubmitGlideVelocity)},
+    {0x58FCB1, 17, {0x8D, 0x45, 0xB0, 0x50, 0x8D, 0x8D, 0xE0, 0xFE, 0xFF, 0xFF, 0x51,
+                    0x8B, 0x8E, 0x84, 0x00, 0x00, 0x00, 0xE8, 0xD9, 0x4B, 0x03, 0x00},
+     reinterpret_cast<std::uintptr_t>(&TraceCharacterState)},
 };
 
 bool SupportedImage()
@@ -304,19 +388,30 @@ bool SupportedImage()
 
 bool Install()
 {
-    auto* action = const_cast<BYTE*>(image + 0x181000);
-    auto* controller = const_cast<BYTE*>(image + 0x1A9000);
-    constexpr SIZE_T pageSize = 0x1000;
-    constexpr SIZE_T controllerPages = 0x3000;
-    DWORD oldAction;
-    if (!VirtualProtect(action, pageSize, PAGE_EXECUTE_READWRITE, &oldAction))
-        return false;
-
-    DWORD oldController;
-    if (!VirtualProtect(controller, controllerPages, PAGE_EXECUTE_READWRITE, &oldController))
+    struct CodeRegion
     {
-        VirtualProtect(action, pageSize, oldAction, &oldAction);
-        return false;
+        BYTE* start;
+        SIZE_T size;
+        DWORD oldProtection;
+    };
+    CodeRegion regions[] = {
+        {const_cast<BYTE*>(image + 0x181000), 0x1000, 0},
+        {const_cast<BYTE*>(image + 0x1A9000), 0x3000, 0},
+        {const_cast<BYTE*>(image + 0x58F000), 0x1000, 0},
+    };
+
+    for (auto& region : regions)
+    {
+        if (!VirtualProtect(region.start, region.size, PAGE_EXECUTE_READWRITE, &region.oldProtection))
+        {
+            for (const auto& opened : regions)
+            {
+                DWORD ignored;
+                if (opened.oldProtection)
+                    VirtualProtect(opened.start, opened.size, opened.oldProtection, &ignored);
+            }
+            return false;
+        }
     }
 
     for (const auto& patch : patches)
@@ -327,10 +422,12 @@ bool Install()
         std::memcpy(call + 1, &displacement, sizeof(displacement));
     }
 
-    FlushInstructionCache(GetCurrentProcess(), action, pageSize);
-    FlushInstructionCache(GetCurrentProcess(), controller, controllerPages);
-    VirtualProtect(controller, controllerPages, oldController, &oldController);
-    VirtualProtect(action, pageSize, oldAction, &oldAction);
+    for (const auto& region : regions)
+    {
+        FlushInstructionCache(GetCurrentProcess(), region.start, region.size);
+        DWORD ignored;
+        VirtualProtect(region.start, region.size, region.oldProtection, &ignored);
+    }
     return true;
 }
 }
@@ -348,6 +445,6 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
         return;
     }
 
-    Log(Install() ? "JC2 Parachute Momentum Fix 0.2.2 preview: hooks installed.\r\n"
+    Log(Install() ? "JC2 Parachute Momentum Fix 0.2.3 preview: hooks installed.\r\n"
                   : "JC2 Parachute Momentum Fix: unable to change code protection.\r\n");
 }

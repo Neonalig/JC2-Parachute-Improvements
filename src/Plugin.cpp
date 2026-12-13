@@ -23,6 +23,8 @@ constexpr DWORD kCharacterInterfaceOffset = 0xF0;
 constexpr ULONGLONG kHandoffWindowMs = 100;
 constexpr ULONGLONG kTraceWindowMs = 1500;
 constexpr ULONGLONG kTraceIntervalMs = 100;
+constexpr ULONGLONG kGlideCommandTimeoutMs = 400;
+constexpr DWORD kFlyingState = 4;
 
 using Detach = bool(__thiscall*)(void*, int);
 using ReadVelocity = Velocity*(__thiscall*)(void*, Velocity*);
@@ -35,7 +37,8 @@ enum class Mode
 {
     PreRelease,
     Native,
-    Threshold
+    Threshold,
+    GlideCarry
 };
 
 struct Handoff
@@ -61,7 +64,8 @@ struct PhysicsTrace
     ULONGLONG startedAt;
     ULONGLONG commandAt;
     ULONGLONG nextSampleMs;
-    float commandSpeed;
+    Velocity command;
+    bool commandPending;
 };
 
 SRWLOCK physicsTraceLock = SRWLOCK_INIT;
@@ -120,6 +124,11 @@ void LoadSettings()
         mode = Mode::Native;
         Log("Momentum mode: Native.\r\n");
     }
+    else if (_wcsicmp(value, L"GlideCarry") == 0)
+    {
+        mode = Mode::GlideCarry;
+        Log("Momentum mode: GlideCarry.\r\n");
+    }
     else if (_wcsicmp(value, L"Threshold") == 0)
     {
         mode = Mode::Threshold;
@@ -141,19 +150,21 @@ Type ReadField(const void* object, size_t offset)
     return value;
 }
 
-void __fastcall TraceCharacterState(void* context, void*, const BYTE* input, Velocity* output)
+void __fastcall TraceCharacterState(void* context, void*, BYTE* input, Velocity* output)
 {
     const auto update = reinterpret_cast<UpdateCharacterState>(image + kUpdateCharacterStateRva);
-    if (!loggingEnabled)
+    if (!loggingEnabled && mode != Mode::GlideCarry)
     {
         update(context, input, output);
         return;
     }
 
-    const ULONGLONG now = GetTickCount64();
-    AcquireSRWLockShared(&physicsTraceLock);
+    AcquireSRWLockExclusive(&physicsTraceLock);
     const auto trace = physicsTrace;
-    ReleaseSRWLockShared(&physicsTraceLock);
+    if (context == trace.context)
+        physicsTrace.commandPending = false;
+    ReleaseSRWLockExclusive(&physicsTraceLock);
+    const ULONGLONG now = GetTickCount64();
     const ULONGLONG elapsed = now - trace.startedAt;
     if (context != trace.context || elapsed > kTraceWindowMs)
     {
@@ -162,7 +173,22 @@ void __fastcall TraceCharacterState(void* context, void*, const BYTE* input, Vel
     }
 
     const DWORD before = ReadField<DWORD>(context, 0x10);
+    const BYTE fly = ReadField<BYTE>(input, 0x40);
+    const auto requested = ReadField<Velocity>(input, 0x10);
+    const auto incoming = ReadField<Velocity>(input, 0xA0);
+    Velocity used = requested;
+    const ULONGLONG commandAge = now - trace.commandAt;
+    const bool carried = mode == Mode::GlideCarry && before == kFlyingState && fly &&
+                         !trace.commandPending && commandAge <= kGlideCommandTimeoutMs &&
+                         CarryGlideCommand(used, incoming, trace.command);
+    if (carried)
+        std::memcpy(input + 0x10, &used, sizeof(used));
     update(context, input, output);
+    if (carried)
+        std::memcpy(input + 0x10, &requested, sizeof(requested));
+    if (!loggingEnabled)
+        return;
+
     const DWORD after = ReadField<DWORD>(context, 0x10);
     if (before == after && elapsed < trace.nextSampleMs)
         return;
@@ -172,20 +198,21 @@ void __fastcall TraceCharacterState(void* context, void*, const BYTE* input, Vel
         physicsTrace.nextSampleMs = elapsed + kTraceIntervalMs;
     ReleaseSRWLockExclusive(&physicsTraceLock);
 
-    char line[256];
+    char line[320];
     std::snprintf(line, sizeof(line),
                   "Havok +%llu ms (step %.3f ms): state %lu->%lu, fly %u, "
-                  "last glide command %.2f (%llu ms old), requested %.2f, incoming %.2f, written %.2f.\r\n",
+                  "last glide command %.2f (%llu ms old), requested %.2f, incoming %.2f, "
+                  "used %.2f, written %.2f%s.\r\n",
                   elapsed, ReadField<float>(input, 0x88) * 1000.0, before, after,
-                  static_cast<unsigned>(ReadField<BYTE>(input, 0x40)), trace.commandSpeed, now - trace.commandAt,
-                  HorizontalSpeed(ReadField<Velocity>(input, 0x10)),
-                  HorizontalSpeed(ReadField<Velocity>(input, 0xA0)), HorizontalSpeed(*output));
+                  static_cast<unsigned>(fly), HorizontalSpeed(trace.command), commandAge,
+                  HorizontalSpeed(requested), HorizontalSpeed(incoming), HorizontalSpeed(used),
+                  HorizontalSpeed(*output), carried ? " (carried command)" : "");
     Log(line);
 }
 
 bool __fastcall CaptureBeforeDetach(void* owner, void*, int reason)
 {
-    if (!loggingEnabled && mode == Mode::Native)
+    if (!loggingEnabled && (mode == Mode::Native || mode == Mode::GlideCarry))
         return reinterpret_cast<Detach>(image + kDetachRva)(owner, reason);
 
     auto* character = static_cast<BYTE*>(owner) + kCharacterInterfaceOffset;
@@ -224,23 +251,23 @@ Velocity* __fastcall ReadLaunchVelocity(void* character, void*, Velocity* veloci
 void __fastcall SubmitLaunchVelocity(void* character, void*, const Velocity* velocity)
 {
     reinterpret_cast<WriteVelocity>(image + kWriteVelocityRva)(character, velocity);
-    if (!loggingEnabled && mode != Mode::Threshold)
+    if (!loggingEnabled && mode != Mode::Threshold && mode != Mode::GlideCarry)
         return;
 
     handoff.character = character;
     handoff.submitted = *velocity;
     handoff.submittedAt = GetTickCount64();
-    handoff.pendingGlide = true;
-    handoff.traceActive = loggingEnabled;
+    handoff.pendingGlide = loggingEnabled || mode == Mode::Threshold;
+    handoff.traceActive = loggingEnabled || mode == Mode::GlideCarry;
     handoff.traceSample = false;
     handoff.nextTraceMs = 0;
     handoff.previousOutput = loggingEnabled ? HorizontalSpeed(*velocity) : 0.0f;
-    if (loggingEnabled)
+    if (handoff.traceActive)
     {
         const auto* physics = ReadField<const BYTE*>(character, kPhysicsCharacterOffset);
         void* context = physics ? ReadField<void*>(physics, kHavokContextOffset) : nullptr;
         AcquireSRWLockExclusive(&physicsTraceLock);
-        physicsTrace = {context, handoff.submittedAt, handoff.submittedAt, 0, handoff.previousOutput};
+        physicsTrace = {context, handoff.submittedAt, handoff.submittedAt, 0, *velocity, true};
         ReleaseSRWLockExclusive(&physicsTraceLock);
     }
 }
@@ -248,7 +275,7 @@ void __fastcall SubmitLaunchVelocity(void* character, void*, const Velocity* vel
 float __fastcall CaptureGlideTimestep(void* clock, void*, bool unscaled)
 {
     const float timestep = reinterpret_cast<ReadTimestep>(image + kReadTimestepRva)(clock, unscaled);
-    if (handoff.traceActive)
+    if (loggingEnabled && handoff.traceActive)
         glideTimestep = timestep;
     return timestep;
 }
@@ -261,7 +288,7 @@ Velocity* __fastcall ReadFirstGlideVelocity(void* character, void*, Velocity* ve
     {
         handoff.traceElapsedMs = GetTickCount64() - handoff.submittedAt;
         handoff.traceActive = handoff.traceElapsedMs <= kTraceWindowMs;
-        if (handoff.traceActive && handoff.traceElapsedMs >= handoff.nextTraceMs)
+        if (loggingEnabled && handoff.traceActive && handoff.traceElapsedMs >= handoff.nextTraceMs)
         {
             handoff.traceSample = true;
             handoff.traceInput = HorizontalSpeed(*velocity);
@@ -308,7 +335,8 @@ void __fastcall SubmitGlideVelocity(void* character, void*, const Velocity* velo
     if (physicsTrace.startedAt == handoff.submittedAt)
     {
         physicsTrace.commandAt = commandAt;
-        physicsTrace.commandSpeed = output;
+        physicsTrace.command = *velocity;
+        physicsTrace.commandPending = true;
     }
     ReleaseSRWLockExclusive(&physicsTraceLock);
     if (handoff.traceSample)
@@ -445,6 +473,6 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
         return;
     }
 
-    Log(Install() ? "JC2 Parachute Momentum Fix 0.2.3 preview: hooks installed.\r\n"
+    Log(Install() ? "JC2 Parachute Momentum Fix 0.2.4 preview: hooks installed.\r\n"
                   : "JC2 Parachute Momentum Fix: unable to change code protection.\r\n");
 }

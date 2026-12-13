@@ -6,6 +6,8 @@ The game computes the launch from a velocity sample taken after releasing the gr
 
 The default mode feeds the launch calculation the horizontal velocity sampled before release. The native launch formula still computes the actual launch, including lift and speed limits. The high-FPS cause still needs in-game confirmation.
 
+The Havok Flying state returns the requested velocity. Before the next physics step, JC2 consumes and clears the glide controller's velocity contribution. `GlideCarry` keeps the last horizontal command available for missing updates within 1.5 seconds of a mid-reel opening. Fresh commands, vertical movement and physics state transitions use native behavior. The patch yields if incoming horizontal velocity differs by more than 2 m/s from the saved command, or the last command is over 400 ms old.
+
 See [installation and test steps](INSTALL.md).
 
 ## Build
@@ -14,5 +16,5 @@ See [installation and test steps](INSTALL.md).
 cmake -S . -B build -A Win32
 cmake --build build --config Release
 ctest --test-dir build -C Release --output-on-failure
-cmake --install build --config Release --prefix releases/0.2.3-preview
+cmake --install build --config Release --prefix releases/0.2.4-preview
 ```

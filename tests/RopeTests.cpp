@@ -128,4 +128,21 @@ int main()
     BalanceGlide(energy, 1000.0f, lifted, overshot, dt, false);
     if (overshot.y < -1.5f || overshot.y > 0.0f)
         return 12;
+
+    RopeState climb{8.0f};
+    if (ReelRope(climb, {9.0f, 6.0f, 0.0f}, {5.0f, 8.0f, 0.0f}, dt, -1.0f).release || !climb.climbing)
+        return 13;
+
+    const auto crest = ReelRope(climb, {8.0f, 3.0f, 0.0f}, {5.0f, 0.4f, 0.0f}, dt, -1.0f);
+    if (!crest.release || !crest.apex || HorizontalSpeed(crest.acceleration) != 0.0f)
+        return 14;
+
+    auto dive = climb;
+    const auto forward = ReelRope(dive, {7.0f, -0.1f, 0.0f}, {5.0f, 0.4f, 0.0f}, dt, 1.0f);
+    if (forward.release || dive.climbing)
+        return 15;
+
+    auto belowLip = climb;
+    if (ReelRope(belowLip, {8.0f, 16.0f, 0.0f}, {5.0f, 0.4f, 0.0f}, dt, -1.0f).release)
+        return 16;
 }

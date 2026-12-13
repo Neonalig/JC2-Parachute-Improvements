@@ -8,6 +8,7 @@ struct RopeState
 {
     float length{};
     bool approached{};
+    bool climbing{};
 };
 
 struct RopeStep
@@ -15,9 +16,11 @@ struct RopeStep
     Velocity acceleration{};
     bool release{};
     bool valid{};
+    bool apex{};
 };
 
-inline RopeStep ReelRope(RopeState& rope, const Velocity& toAnchor, const Velocity& velocity, float dt)
+inline RopeStep ReelRope(RopeState& rope, const Velocity& toAnchor, const Velocity& velocity, float dt,
+                         float pitch = 0.0f)
 {
     constexpr float reelSpeed = 24.0f;
     constexpr float clearance = 3.0f;
@@ -26,7 +29,7 @@ inline RopeStep ReelRope(RopeState& rope, const Velocity& toAnchor, const Veloci
     constexpr float maxAcceleration = 45.0f;
 
     const float distance = std::hypot(toAnchor.x, toAnchor.y, toAnchor.z);
-    if (!std::isfinite(distance) || !(dt >= 0.0f && dt <= 0.25f))
+    if (!std::isfinite(distance) || !std::isfinite(pitch) || !(dt >= 0.0f && dt <= 0.25f))
         return {};
 
     if (distance <= clearance)
@@ -37,20 +40,31 @@ inline RopeStep ReelRope(RopeState& rope, const Velocity& toAnchor, const Veloci
     if (!std::isfinite(inward))
         return {};
 
-    // Unhook after swinging past the anchor or clearing its height near the lip.
-    if (rope.approached && (inward < -0.5f || (toAnchor.y <= 0.0f && velocity.y > 0.0f)))
+    const bool diving = pitch > 0.18f;
+    if (diving)
+        rope.climbing = false;
+    else if (pitch < -0.18f && velocity.y > 2.0f)
+        rope.climbing = true;
+
+    // Pull-up releases near the crest, even on a swing that stays outside the contact radius.
+    const bool nearLip = HorizontalSpeed(toAnchor) <= 12.0f && toAnchor.y <= 8.0f;
+    if (rope.climbing && nearLip && (toAnchor.y <= 0.8f || velocity.y <= 0.6f))
+        return {{}, true, true, true};
+
+    if (rope.approached && (inward < -0.5f || (!diving && toAnchor.y <= 0.0f && velocity.y > 0.0f)))
         return {{}, true, true};
     if (distance <= 8.0f && inward > 1.0f)
         rope.approached = true;
 
     if (rope.length == 0.0f)
         rope.length = distance;
-    const float nextLength = std::max(clearance, rope.length - reelSpeed * dt);
+    const float approach = rope.climbing && nearLip ? std::clamp(toAnchor.y / 8.0f, 0.0f, 1.0f) : 1.0f;
+    const float nextLength = std::max(clearance, rope.length - reelSpeed * approach * dt);
     const float stretch = distance - (rope.length + nextLength) * 0.5f;
     rope.length = nextLength;
     if (stretch <= 0.0f)
         return {{}, false, true};
 
-    const float tension = std::clamp(spring * stretch - damping * inward, 0.0f, maxAcceleration);
+    const float tension = std::clamp(spring * stretch - damping * inward, 0.0f, maxAcceleration * approach);
     return {{axis.x * tension, axis.y * tension, axis.z * tension}, false, true};
 }

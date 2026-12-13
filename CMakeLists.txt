@@ -12,7 +12,7 @@ add_compile_options(/W4 /WX /permissive-)
 
 add_library(JC2ParachuteMomentumFix MODULE src/Plugin.cpp)
 target_compile_definitions(JC2ParachuteMomentumFix PRIVATE
-    WIN32_LEAN_AND_MEAN NOMINMAX JC2_FIX_VERSION="${PROJECT_VERSION}-preview.3")
+    WIN32_LEAN_AND_MEAN NOMINMAX JC2_FIX_VERSION="${PROJECT_VERSION}-preview.4")
 set_target_properties(JC2ParachuteMomentumFix PROPERTIES SUFFIX ".asi")
 install(TARGETS JC2ParachuteMomentumFix LIBRARY DESTINATION .)
 install(FILES INSTALL.md JC2ParachuteMomentumFix.ini DESTINATION .)

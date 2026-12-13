@@ -1,4 +1,5 @@
 #include "Momentum.h"
+#include "Rope.h"
 
 #include <Windows.h>
 
@@ -28,6 +29,14 @@ constexpr DWORD kCanopyCloseSlotRva = kAnimatedParachuteVtableRva + 0x1C;
 constexpr DWORD kCanopyCloseRva = 0x1A7230;
 constexpr DWORD kCanopyCloseNowRva = 0x349000;
 constexpr DWORD kFlyingState = 4;
+constexpr DWORD kReadAnchorRva = 0x278000;
+constexpr DWORD kCopyVectorRva = 0x01F780;
+constexpr DWORD kReleaseWireRva = 0x3504B0;
+constexpr DWORD kPlayerManagerSlotRva = 0xD8FB24;
+constexpr DWORD kPlayerVtableRva = 0xAB881C;
+constexpr DWORD kDeviceVtableRva = 0xABA968;
+constexpr DWORD kWireVtableRva = 0xABA9C8;
+constexpr std::uintptr_t kEndpointSize = 0x5C;
 
 using Detach = bool(__thiscall*)(void*, int);
 using ReadVelocity = Velocity*(__thiscall*)(void*, Velocity*);
@@ -36,6 +45,9 @@ using ReadTimestep = float(__thiscall*)(void*, bool);
 using NormalizeVelocity = Velocity*(__thiscall*)(Velocity*);
 using UpdateCharacterState = void(__thiscall*)(void*, const BYTE*, Velocity*);
 using CloseCanopy = void(__thiscall*)(void*);
+using ReadAnchor = Velocity*(__thiscall*)(void*, Velocity*);
+using CopyVector = Velocity*(__thiscall*)(Velocity*, Velocity*, const Velocity*);
+using ReleaseWire = void(__thiscall*)(void*);
 
 enum class Mode
 {
@@ -76,6 +88,27 @@ struct PhysicsTrace
     const void* canopy;
 };
 
+struct GlideRopeStep
+{
+    const BYTE* character;
+    const void* canopy;
+    void* device;
+    const void* wire;
+    Velocity velocity;
+    Velocity toAnchor;
+    bool applied;
+    bool release;
+};
+
+struct TrackedRope
+{
+    const void* canopy;
+    const void* wire;
+    Velocity anchor;
+    RopeState state;
+    bool deferredRelease;
+};
+
 SRWLOCK physicsTraceLock = SRWLOCK_INIT;
 PhysicsTrace physicsTrace{};
 const BYTE* image;
@@ -83,8 +116,12 @@ HANDLE logFile = INVALID_HANDLE_VALUE;
 volatile LONG initialized;
 Mode mode = Mode::GlideCarry;
 bool loggingEnabled;
+bool ropeEnabled;
 thread_local Handoff handoff{};
 thread_local float glideTimestep;
+thread_local GlideRopeStep ropeStep{};
+SRWLOCK ropeLock = SRWLOCK_INIT;
+TrackedRope trackedRope{};
 
 void Log(const char* line)
 {
@@ -118,6 +155,7 @@ void LoadSettings()
         return;
 
     loggingEnabled = GetPrivateProfileIntW(L"Momentum", L"Logging", 0, path) == 1;
+    ropeEnabled = GetPrivateProfileIntW(L"Momentum", L"RopeGrapple", 0, path) == 1;
 
     wchar_t value[32];
     GetPrivateProfileStringW(L"Momentum", L"Mode", L"GlideCarry", value, ARRAYSIZE(value), path);
@@ -126,6 +164,8 @@ void LoadSettings()
         logFile = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS,
                               FILE_ATTRIBUTE_NORMAL, nullptr);
     }
+
+    Log(ropeEnabled ? "Parachute rope grappling is enabled.\r\n" : "Parachute rope grappling is disabled.\r\n");
 
     if (_wcsicmp(value, L"Native") == 0)
     {
@@ -167,8 +207,21 @@ const void* GetCanopy(const BYTE* character)
                ? parachute : nullptr;
 }
 
+void ClearRope(const void* canopy)
+{
+    AcquireSRWLockExclusive(&ropeLock);
+    const bool ended = trackedRope.wire && trackedRope.canopy == canopy;
+    if (ended)
+        trackedRope = {};
+    ReleaseSRWLockExclusive(&ropeLock);
+    if (ended)
+        Log("Parachute rope tracking ended because the canopy closed or the native pull ended.\r\n");
+}
+
 void EndGlide(void* canopy)
 {
+    if (ropeEnabled)
+        ClearRope(canopy);
     AcquireSRWLockExclusive(&physicsTraceLock);
     if (physicsTrace.canopy == canopy)
         physicsTrace.canopy = nullptr;
@@ -333,7 +386,9 @@ void __fastcall SubmitLaunchVelocity(void* character, void*, const Velocity* vel
 float __fastcall CaptureGlideTimestep(void* clock, void*, bool unscaled)
 {
     const float timestep = reinterpret_cast<ReadTimestep>(image + kReadTimestepRva)(clock, unscaled);
-    if (loggingEnabled && handoff.traceActive)
+    if (ropeEnabled)
+        ropeStep = {};
+    if (ropeEnabled || (loggingEnabled && handoff.traceActive))
         glideTimestep = timestep;
     return timestep;
 }
@@ -341,6 +396,11 @@ float __fastcall CaptureGlideTimestep(void* clock, void*, bool unscaled)
 Velocity* __fastcall ReadFirstGlideVelocity(void* character, void*, Velocity* velocity)
 {
     auto* result = reinterpret_cast<ReadVelocity>(image + kReadVelocityRva)(character, velocity);
+    if (ropeEnabled)
+    {
+        ropeStep.character = static_cast<const BYTE*>(character);
+        ropeStep.velocity = *velocity;
+    }
     handoff.traceSample = false;
     if (handoff.character == character && handoff.traceActive)
     {
@@ -381,9 +441,186 @@ Velocity* __fastcall ReadIntegratedVelocity(Velocity* direction)
     return reinterpret_cast<NormalizeVelocity>(image + kNormalizeVelocityRva)(direction);
 }
 
+const BYTE* LocalPlayerOwner()
+{
+    const auto* manager = ReadField<const void*>(image, kPlayerManagerSlotRva);
+    const auto* player = manager ? ReadField<const void*>(manager, 0x3570) : nullptr;
+    const auto* owner = player ? ReadField<const BYTE*>(player, 0x48) : nullptr;
+    return owner && ReadField<const BYTE*>(owner, 0) == image + kPlayerVtableRva &&
+                   ReadField<float>(owner, 0xE8) > 0.0f ? owner : nullptr;
+}
+
+const void* FixedPlayerWire(const void* device, const BYTE* owner)
+{
+    const auto* actions = ReadField<const void*>(owner, 0x484);
+    if (!actions || ReadField<const void*>(actions, 0xD0) != device ||
+        ReadField<const BYTE*>(device, 0) != image + kDeviceVtableRva ||
+        ReadField<const void*>(device, 0x1F4) != owner || ReadField<BYTE>(device, 0x2AD))
+    {
+        return nullptr;
+    }
+
+    const auto* wire = ReadField<const void*>(device, 0x128);
+    if (!wire || ReadField<const BYTE*>(wire, 0) != image + kWireVtableRva ||
+        !(ReadField<float>(wire, 0x10) > 0.0f))
+    {
+        return nullptr;
+    }
+
+    const auto begin = ReadField<std::uintptr_t>(wire, 0x24);
+    const auto end = ReadField<std::uintptr_t>(wire, 0x28);
+    if (!begin || end <= begin || end - begin != 2 * kEndpointSize)
+        return nullptr;
+
+    const auto* anchor = reinterpret_cast<const void*>(begin);
+    return !ReadField<const void*>(anchor, 0) && !ReadField<const void*>(anchor, 0x24) &&
+                   !ReadField<const void*>(anchor, 0x58) ? wire : nullptr;
+}
+
+Velocity* __fastcall CaptureRopeAnchor(void* device, void*, Velocity* anchor)
+{
+    auto* result = reinterpret_cast<ReadAnchor>(image + kReadAnchorRva)(device, anchor);
+    if (!ropeStep.character)
+        return result;
+
+    ropeStep.canopy = GetCanopy(ropeStep.character);
+    const auto* owner = LocalPlayerOwner();
+    if (!ropeStep.canopy || owner != ropeStep.character - kCharacterInterfaceOffset)
+        return result;
+
+    ropeStep.wire = FixedPlayerWire(device, owner);
+    if (ropeStep.wire)
+    {
+        ropeStep.device = device;
+        const auto position = ReadField<Velocity>(owner, 0x18C);
+        ropeStep.toAnchor = {anchor->x - position.x, anchor->y - position.y, anchor->z - position.z};
+        AcquireSRWLockExclusive(&ropeLock);
+        const auto& previous = trackedRope.anchor;
+        const bool started = trackedRope.wire != ropeStep.wire || trackedRope.canopy != ropeStep.canopy ||
+                             previous.x != anchor->x || previous.y != anchor->y || previous.z != anchor->z;
+        if (started)
+            trackedRope = {ropeStep.canopy, ropeStep.wire, *anchor, {}, false};
+        ReleaseSRWLockExclusive(&ropeLock);
+        if (started)
+        {
+            char line[128];
+            std::snprintf(line, sizeof(line), "Parachute rope engaged %.1f m from the anchor.\r\n",
+                          std::hypot(ropeStep.toAnchor.x, ropeStep.toAnchor.y, ropeStep.toAnchor.z));
+            Log(line);
+        }
+    }
+    return result;
+}
+
+Velocity* __fastcall ApplyRopeForce(Velocity* destination, void*, Velocity* temporary, const Velocity* source)
+{
+    const auto copy = reinterpret_cast<CopyVector>(image + kCopyVectorRva);
+    if (!ropeStep.wire)
+        return copy(destination, temporary, source);
+
+    RopeStep step{};
+    AcquireSRWLockExclusive(&ropeLock);
+    if (trackedRope.wire == ropeStep.wire && trackedRope.canopy == ropeStep.canopy)
+        step = ReelRope(trackedRope.state, ropeStep.toAnchor, ropeStep.velocity, glideTimestep);
+    ReleaseSRWLockExclusive(&ropeLock);
+    if (!step.valid)
+        return copy(destination, temporary, source);
+
+    ropeStep.applied = true;
+    ropeStep.release = step.release;
+    // The native integrator divides this force accumulator by 90 before multiplying by dt.
+    const Velocity force{90.0f * step.acceleration.x, 90.0f * step.acceleration.y, 90.0f * step.acceleration.z};
+    return copy(destination, temporary, &force);
+}
+
+Velocity* __fastcall KeepRopeVelocity(Velocity* destination, void*, Velocity* temporary, const Velocity* limited)
+{
+    const auto copy = reinterpret_cast<CopyVector>(image + kCopyVectorRva);
+    // The stock grapple clamps the whole integrated velocity, including the swing's tangent.
+    return copy(destination, temporary, ropeStep.applied ? destination : limited);
+}
+
+void __fastcall DeferCloseRangeRelease(void* device)
+{
+    const auto* owner = LocalPlayerOwner();
+    if (owner && ReadField<BYTE>(owner, 0x47C))
+    {
+        const auto* character = owner + kCharacterInterfaceOffset;
+        const auto* canopy = GetCanopy(character);
+        const auto* wire = canopy ? FixedPlayerWire(device, owner) : nullptr;
+        AcquireSRWLockExclusive(&ropeLock);
+        const bool tracking = wire && trackedRope.wire == wire && trackedRope.canopy == canopy &&
+                              trackedRope.state.length > 0.0f;
+        const bool firstDeferral = tracking && !trackedRope.deferredRelease;
+        if (firstDeferral)
+            trackedRope.deferredRelease = true;
+        ReleaseSRWLockExclusive(&ropeLock);
+        if (firstDeferral)
+            Log("Parachute rope passed the native close-range release.\r\n");
+        if (tracking)
+            return;
+    }
+
+    reinterpret_cast<ReleaseWire>(image + kReleaseWireRva)(device);
+}
+
+void FinishRopeStep(void* character, const Velocity& command)
+{
+    if (ropeStep.character != character)
+        return;
+    const auto step = ropeStep;
+    ropeStep = {};
+    if (!step.applied)
+    {
+        ClearRope(step.canopy ? step.canopy : GetCanopy(step.character));
+        return;
+    }
+
+    if (mode == Mode::GlideCarry)
+    {
+        const auto* physics = ReadField<const void*>(character, kPhysicsCharacterOffset);
+        auto* context = physics ? ReadField<void*>(physics, kHavokContextOffset) : nullptr;
+        const auto now = loggingEnabled ? GetTickCount64() : 0;
+        AcquireSRWLockExclusive(&physicsTraceLock);
+        if (context)
+        {
+            if (physicsTrace.canopy != step.canopy || physicsTrace.context != context)
+                physicsTrace = {context, physicsTrace.launchId + 1, now, now, 0, command, true, false, step.canopy};
+            handoff.character = character;
+            handoff.launchId = physicsTrace.launchId;
+        }
+        ReleaseSRWLockExclusive(&physicsTraceLock);
+    }
+
+    if (!step.release)
+        return;
+
+    const auto* owner = LocalPlayerOwner();
+    if (owner != step.character - kCharacterInterfaceOffset || GetCanopy(step.character) != step.canopy ||
+        FixedPlayerWire(step.device, owner) != step.wire)
+    {
+        return;
+    }
+
+    reinterpret_cast<ReleaseWire>(image + kReleaseWireRva)(step.device);
+    AcquireSRWLockExclusive(&ropeLock);
+    if (trackedRope.wire == step.wire && trackedRope.canopy == step.canopy)
+        trackedRope = {};
+    ReleaseSRWLockExclusive(&ropeLock);
+    if (loggingEnabled)
+    {
+        char line[152];
+        std::snprintf(line, sizeof(line), "Parachute rope released at %.1f m with %.1f m/s horizontal and %.1f m/s vertical speed.\r\n",
+                      std::hypot(step.toAnchor.x, step.toAnchor.y, step.toAnchor.z), HorizontalSpeed(command), command.y);
+        Log(line);
+    }
+}
+
 void __fastcall SubmitGlideVelocity(void* character, void*, const Velocity* velocity)
 {
     reinterpret_cast<WriteVelocity>(image + kWriteVelocityRva)(character, velocity);
+    if (ropeEnabled)
+        FinishRopeStep(character, *velocity);
     if (handoff.character != character || (!handoff.traceActive && mode != Mode::GlideCarry))
         return;
 
@@ -421,6 +658,7 @@ struct CallPatch
     size_t callOffset;
     BYTE expected[22];
     std::uintptr_t replacement;
+    bool ropeOnly = false;
 };
 
 const CallPatch patches[] = {
@@ -439,12 +677,24 @@ const CallPatch patches[] = {
     {0x1A9A24, 13, {0x8D, 0x95, 0x88, 0xFE, 0xFF, 0xFF, 0x8D, 0x8F, 0xF0, 0x00, 0x00,
                     0x00, 0x52, 0xE8, 0x9A, 0x71, 0x2F, 0x00, 0x0F, 0x57, 0xC0, 0x8B},
      reinterpret_cast<std::uintptr_t>(&ReadFirstGlideVelocity)},
+    {0x1AA5CD, 9, {0x8D, 0x95, 0xD4, 0xFE, 0xFF, 0xFF, 0x52, 0x8B, 0xCB, 0xE8, 0x25,
+                   0xDA, 0x0C, 0x00, 0xF3, 0x0F, 0x10, 0x85, 0x60, 0xFD, 0xFF, 0xFF},
+     reinterpret_cast<std::uintptr_t>(&CaptureRopeAnchor), true},
+    {0x1AA6D1, 16, {0xF3, 0x0F, 0x11, 0x8D, 0xF4, 0xFE, 0xFF, 0xFF, 0xF3, 0x0F, 0x11,
+                    0x95, 0xF8, 0xFE, 0xFF, 0xFF, 0xE8, 0x9A, 0x50, 0xE7, 0xFF, 0xF6},
+     reinterpret_cast<std::uintptr_t>(&ApplyRopeForce), true},
     {0x1AAA33, 14, {0x66, 0x0F, 0xD6, 0x85, 0xD4, 0xFE, 0xFF, 0xFF, 0x89, 0x85, 0xDC,
                     0xFE, 0xFF, 0xFF, 0xE8, 0x9A, 0xD4, 0xEB, 0xFF, 0x85, 0xDB, 0x0F},
      reinterpret_cast<std::uintptr_t>(&ReadIntegratedVelocity)},
+    {0x1AAAED, 16, {0xF3, 0x0F, 0x11, 0x95, 0xF4, 0xFE, 0xFF, 0xFF, 0xF3, 0x0F, 0x11,
+                    0x85, 0xF8, 0xFE, 0xFF, 0xFF, 0xE8, 0x7E, 0x4C, 0xE7, 0xFF, 0xF3},
+     reinterpret_cast<std::uintptr_t>(&KeepRopeVelocity), true},
     {0x1AB446, 15, {0x8D, 0x85, 0xA0, 0xFE, 0xFF, 0xFF, 0x8D, 0x9F, 0xF0, 0x00, 0x00,
                     0x00, 0x50, 0x8B, 0xCB, 0xE8, 0x46, 0xCB, 0x2B, 0x00, 0x8B, 0xB5},
      reinterpret_cast<std::uintptr_t>(&SubmitGlideVelocity)},
+    {0x1C30BD, 8, {0xDF, 0xF1, 0xDD, 0xD8, 0x76, 0x98, 0x8B, 0xCB, 0xE8, 0xE6, 0xD3,
+                   0x18, 0x00, 0x8D, 0x4D, 0xF8, 0xE8, 0xDE, 0x2A, 0xF9, 0xFF, 0x5F},
+     reinterpret_cast<std::uintptr_t>(&DeferCloseRangeRelease), true},
     {0x58FCB1, 17, {0x8D, 0x45, 0xB0, 0x50, 0x8D, 0x8D, 0xE0, 0xFE, 0xFF, 0xFF, 0x51,
                     0x8B, 0x8E, 0x84, 0x00, 0x00, 0x00, 0xE8, 0xD9, 0x4B, 0x03, 0x00},
      reinterpret_cast<std::uintptr_t>(&TraceCharacterState)},
@@ -469,11 +719,18 @@ bool SupportedImage()
 
     for (const auto& patch : patches)
     {
+        if (patch.ropeOnly && !ropeEnabled)
+            continue;
         if (std::memcmp(image + patch.startRva, patch.expected, sizeof(patch.expected)) != 0)
-            return false;
+        {
+            if (!patch.ropeOnly)
+                return false;
+            ropeEnabled = false;
+            Log("Parachute rope mode disabled because a rope hook did not match.\r\n");
+        }
     }
 
-    return mode != Mode::GlideCarry ||
+    return (mode != Mode::GlideCarry && !ropeEnabled) ||
            (ReadField<const BYTE*>(image, kCanopyCloseSlotRva) == image + kCanopyCloseRva &&
             ReadField<const BYTE*>(image, kCanopyCloseSlotRva + sizeof(void*)) == image + kCanopyCloseNowRva);
 }
@@ -489,11 +746,14 @@ bool Install()
     CodeRegion regions[] = {
         {const_cast<BYTE*>(image + 0x181000), 0x1000, 0},
         {const_cast<BYTE*>(image + 0x1A9000), 0x3000, 0},
+        {const_cast<BYTE*>(image + 0x1C3000), ropeEnabled ? SIZE_T{0x1000} : SIZE_T{0}, 0},
         {const_cast<BYTE*>(image + 0x58F000), 0x1000, 0},
     };
 
     for (auto& region : regions)
     {
+        if (!region.size)
+            continue;
         if (!VirtualProtect(region.start, region.size, PAGE_EXECUTE_READWRITE, &region.oldProtection))
         {
             for (const auto& opened : regions)
@@ -506,7 +766,7 @@ bool Install()
         }
     }
 
-    if (mode == Mode::GlideCarry)
+    if (mode == Mode::GlideCarry || ropeEnabled)
     {
         auto* slots = reinterpret_cast<void* volatile*>(const_cast<BYTE*>(image + kCanopyCloseSlotRva));
         DWORD oldProtection;
@@ -515,7 +775,8 @@ bool Install()
             for (const auto& region : regions)
             {
                 DWORD ignored;
-                VirtualProtect(region.start, region.size, region.oldProtection, &ignored);
+                if (region.oldProtection)
+                    VirtualProtect(region.start, region.size, region.oldProtection, &ignored);
             }
             return false;
         }
@@ -528,6 +789,8 @@ bool Install()
 
     for (const auto& patch : patches)
     {
+        if (patch.ropeOnly && !ropeEnabled)
+            continue;
         auto* call = const_cast<BYTE*>(image + patch.startRva + patch.callOffset);
         const auto displacement = static_cast<std::uint32_t>(
             patch.replacement - reinterpret_cast<std::uintptr_t>(call + 5));
@@ -536,6 +799,8 @@ bool Install()
 
     for (const auto& region : regions)
     {
+        if (!region.oldProtection)
+            continue;
         FlushInstructionCache(GetCurrentProcess(), region.start, region.size);
         DWORD ignored;
         VirtualProtect(region.start, region.size, region.oldProtection, &ignored);
@@ -550,7 +815,7 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
         return;
 
     LoadSettings();
-    if (mode == Mode::Native && !loggingEnabled)
+    if (mode == Mode::Native && !loggingEnabled && !ropeEnabled)
         return;
     image = reinterpret_cast<const BYTE*>(GetModuleHandleW(nullptr));
     if (!image || !SupportedImage())

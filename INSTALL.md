@@ -14,10 +14,13 @@ Set `Mode` under `[Momentum]` in the INI and restart the game.
 - `PreRelease` uses the horizontal velocity sampled before grapple release.
 - `Threshold` uses the earlier preview's 50% recovery check at release and on the first glide update.
 
+Set `RopeGrapple=1` under `[Momentum]` to use the rope pull when the canopy is already open. It applies to fixed world anchors. Leave `RopeGrapple=0` for the stock pull. Restart after changing the INI.
+
 # Test
 
 1. At your usual FPS, grapple across flat ground and open the chute mid-reel. Repeat from the same spot with `/frameratecap=60` in Steam launch options.
-2. Check that steering, closing the chute and opening it again in freefall still feel normal. Try grappling with the chute already open and landing after a glide.
-3. To report an issue, retry with `Logging=1` and save `JC2ParachuteMomentumFix.log` before restarting. Include the FPS, the action and any other grapple or parachute mods in use.
+2. With `RopeGrapple=1`, open the chute before grappling. Try an elevated lip from straight on and from the side. Check that Rico pulls upward and carries speed past the lip. Try releasing manually, closing the chute mid-pull, and landing.
+3. With Independent Tether enabled, leave a completed tether attached and repeat the lip test. Check that the completed tether stays attached and can still be released with its own controls.
+4. To report an issue, retry with `Logging=1` and save `JC2ParachuteMomentumFix.log` before restarting. Include the FPS, the action and any other grapple or parachute mods in use.
 
 To uninstall, exit the game and remove `JC2ParachuteMomentumFix.asi` and `JC2ParachuteMomentumFix.ini`.

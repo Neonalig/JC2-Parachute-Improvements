@@ -15,13 +15,17 @@ constexpr DWORD kDetachRva = 0x33A670;
 constexpr DWORD kReadVelocityRva = 0x4A0BD0;
 constexpr DWORD kWriteVelocityRva = 0x467FA0;
 constexpr DWORD kReadTimestepRva = 0x0D3690;
+constexpr DWORD kNormalizeVelocityRva = 0x067EE0;
 constexpr DWORD kCharacterInterfaceOffset = 0xF0;
 constexpr ULONGLONG kHandoffWindowMs = 100;
+constexpr ULONGLONG kTraceWindowMs = 1500;
+constexpr ULONGLONG kTraceIntervalMs = 100;
 
 using Detach = bool(__thiscall*)(void*, int);
 using ReadVelocity = Velocity*(__thiscall*)(void*, Velocity*);
 using WriteVelocity = void(__thiscall*)(void*, const Velocity*);
 using ReadTimestep = float(__thiscall*)(void*, bool);
+using NormalizeVelocity = Velocity*(__thiscall*)(Velocity*);
 
 enum class Mode
 {
@@ -38,6 +42,13 @@ struct Handoff
     ULONGLONG submittedAt;
     bool pendingSample;
     bool pendingGlide;
+    bool traceActive;
+    bool traceSample;
+    ULONGLONG nextTraceMs;
+    ULONGLONG traceElapsedMs;
+    float traceInput;
+    float traceIntegrated;
+    float previousOutput;
 };
 
 const BYTE* image;
@@ -155,12 +166,16 @@ void __fastcall SubmitLaunchVelocity(void* character, void*, const Velocity* vel
     handoff.submitted = *velocity;
     handoff.submittedAt = GetTickCount64();
     handoff.pendingGlide = true;
+    handoff.traceActive = loggingEnabled;
+    handoff.traceSample = false;
+    handoff.nextTraceMs = 0;
+    handoff.previousOutput = loggingEnabled ? HorizontalSpeed(*velocity) : 0.0f;
 }
 
 float __fastcall CaptureGlideTimestep(void* clock, void*, bool unscaled)
 {
     const float timestep = reinterpret_cast<ReadTimestep>(image + kReadTimestepRva)(clock, unscaled);
-    if (loggingEnabled && handoff.pendingGlide)
+    if (handoff.traceActive)
         glideTimestep = timestep;
     return timestep;
 }
@@ -168,6 +183,18 @@ float __fastcall CaptureGlideTimestep(void* clock, void*, bool unscaled)
 Velocity* __fastcall ReadFirstGlideVelocity(void* character, void*, Velocity* velocity)
 {
     auto* result = reinterpret_cast<ReadVelocity>(image + kReadVelocityRva)(character, velocity);
+    handoff.traceSample = false;
+    if (handoff.character == character && handoff.traceActive)
+    {
+        handoff.traceElapsedMs = GetTickCount64() - handoff.submittedAt;
+        handoff.traceActive = handoff.traceElapsedMs <= kTraceWindowMs;
+        if (handoff.traceActive && handoff.traceElapsedMs >= handoff.nextTraceMs)
+        {
+            handoff.traceSample = true;
+            handoff.traceInput = HorizontalSpeed(*velocity);
+        }
+    }
+
     if (handoff.character == character && handoff.pendingGlide)
     {
         handoff.pendingGlide = false;
@@ -187,6 +214,35 @@ Velocity* __fastcall ReadFirstGlideVelocity(void* character, void*, Velocity* ve
         Log(line);
     }
     return result;
+}
+
+Velocity* __fastcall ReadIntegratedVelocity(Velocity* direction)
+{
+    if (handoff.traceSample)
+        handoff.traceIntegrated = HorizontalSpeed(*direction);
+    return reinterpret_cast<NormalizeVelocity>(image + kNormalizeVelocityRva)(direction);
+}
+
+void __fastcall SubmitGlideVelocity(void* character, void*, const Velocity* velocity)
+{
+    reinterpret_cast<WriteVelocity>(image + kWriteVelocityRva)(character, velocity);
+    if (!handoff.traceActive || handoff.character != character)
+        return;
+
+    const float output = HorizontalSpeed(*velocity);
+    if (handoff.traceSample)
+    {
+        handoff.traceSample = false;
+        handoff.nextTraceMs = handoff.traceElapsedMs + kTraceIntervalMs;
+        char line[256];
+        std::snprintf(line, sizeof(line),
+                      "Glide +%llu ms (step %.3f ms): previous output %.2f, physics input %.2f, "
+                      "after force integration %.2f, after constraints %.2f, vertical output %.2f.\r\n",
+                      handoff.traceElapsedMs, glideTimestep * 1000.0, handoff.previousOutput,
+                      handoff.traceInput, handoff.traceIntegrated, output, velocity->y);
+        Log(line);
+    }
+    handoff.previousOutput = output;
 }
 
 struct CallPatch
@@ -213,6 +269,12 @@ const CallPatch patches[] = {
     {0x1A9A24, 13, {0x8D, 0x95, 0x88, 0xFE, 0xFF, 0xFF, 0x8D, 0x8F, 0xF0, 0x00, 0x00,
                     0x00, 0x52, 0xE8, 0x9A, 0x71, 0x2F, 0x00, 0x0F, 0x57, 0xC0, 0x8B},
      reinterpret_cast<std::uintptr_t>(&ReadFirstGlideVelocity)},
+    {0x1AAA33, 14, {0x66, 0x0F, 0xD6, 0x85, 0xD4, 0xFE, 0xFF, 0xFF, 0x89, 0x85, 0xDC,
+                    0xFE, 0xFF, 0xFF, 0xE8, 0x9A, 0xD4, 0xEB, 0xFF, 0x85, 0xDB, 0x0F},
+     reinterpret_cast<std::uintptr_t>(&ReadIntegratedVelocity)},
+    {0x1AB446, 15, {0x8D, 0x85, 0xA0, 0xFE, 0xFF, 0xFF, 0x8D, 0x9F, 0xF0, 0x00, 0x00,
+                    0x00, 0x50, 0x8B, 0xCB, 0xE8, 0x46, 0xCB, 0x2B, 0x00, 0x8B, 0xB5},
+     reinterpret_cast<std::uintptr_t>(&SubmitGlideVelocity)},
 };
 
 bool SupportedImage()
@@ -245,12 +307,13 @@ bool Install()
     auto* action = const_cast<BYTE*>(image + 0x181000);
     auto* controller = const_cast<BYTE*>(image + 0x1A9000);
     constexpr SIZE_T pageSize = 0x1000;
+    constexpr SIZE_T controllerPages = 0x3000;
     DWORD oldAction;
     if (!VirtualProtect(action, pageSize, PAGE_EXECUTE_READWRITE, &oldAction))
         return false;
 
     DWORD oldController;
-    if (!VirtualProtect(controller, pageSize, PAGE_EXECUTE_READWRITE, &oldController))
+    if (!VirtualProtect(controller, controllerPages, PAGE_EXECUTE_READWRITE, &oldController))
     {
         VirtualProtect(action, pageSize, oldAction, &oldAction);
         return false;
@@ -265,8 +328,8 @@ bool Install()
     }
 
     FlushInstructionCache(GetCurrentProcess(), action, pageSize);
-    FlushInstructionCache(GetCurrentProcess(), controller, pageSize);
-    VirtualProtect(controller, pageSize, oldController, &oldController);
+    FlushInstructionCache(GetCurrentProcess(), controller, controllerPages);
+    VirtualProtect(controller, controllerPages, oldController, &oldController);
     VirtualProtect(action, pageSize, oldAction, &oldAction);
     return true;
 }
@@ -285,6 +348,6 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
         return;
     }
 
-    Log(Install() ? "JC2 Parachute Momentum Fix 0.2.1 preview: hooks installed.\r\n"
+    Log(Install() ? "JC2 Parachute Momentum Fix 0.2.2 preview: hooks installed.\r\n"
                   : "JC2 Parachute Momentum Fix: unable to change code protection.\r\n");
 }

@@ -6,7 +6,7 @@ The game computes the launch from a velocity sample taken after releasing the gr
 
 The default mode feeds the launch calculation the horizontal velocity sampled before release. The native launch formula still computes the actual launch, including lift and speed limits. The high-FPS cause still needs in-game confirmation.
 
-The Havok Flying state returns the requested velocity. JC2 consumes and clears each glide contribution before the next physics step. After a mid-reel launch, `GlideCarry` preserves existing forward motion on steps without a fresh glide command while the character is in a native parachute or deployment animation. It uses current physics velocity so an impact cannot restore an earlier speed. Fresh glide commands, lateral steering, vertical movement and stronger or opposing requests follow the native path.
+The Havok Flying state returns the requested velocity. JC2 consumes and clears each glide contribution before the next physics step. After a mid-reel launch, `GlideCarry` preserves existing forward motion on steps without a fresh glide command while the character is using the animated parachute's native open or opening state. It uses current physics velocity so an impact cannot restore an earlier speed. Fresh glide commands, lateral steering, vertical movement and stronger or opposing requests follow the native path.
 
 See [installation and test steps](INSTALL.md).
 
@@ -16,5 +16,5 @@ See [installation and test steps](INSTALL.md).
 cmake -S . -B build -A Win32
 cmake --build build --config Release
 ctest --test-dir build -C Release --output-on-failure
-cmake --install build --config Release --prefix releases/0.2.5-preview
+cmake --install build --config Release --prefix releases/0.2.6-preview
 ```

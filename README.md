@@ -16,5 +16,5 @@ See [installation and test steps](INSTALL.md).
 cmake -S . -B build -A Win32
 cmake --build build --config Release
 ctest --test-dir build -C Release --output-on-failure
-cmake --install build --config Release --prefix releases/2.0.0-preview.6
+cmake --install build --config Release --prefix releases/2.0.0-preview.7
 ```

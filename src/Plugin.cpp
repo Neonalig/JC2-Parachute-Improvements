@@ -23,9 +23,8 @@ constexpr DWORD kCharacterInterfaceOffset = 0xF0;
 constexpr ULONGLONG kHandoffWindowMs = 100;
 constexpr ULONGLONG kTraceWindowMs = 1500;
 constexpr ULONGLONG kTraceIntervalMs = 100;
-constexpr DWORD kStepCharacterPhysicsRva = 0x58F960;
+constexpr DWORD kPlayerManagerRva = 0xD8FB24;
 constexpr DWORD kGetAnimationStateRva = 0x4DF200;
-constexpr DWORD kCharacterPhysicsInputOffset = 0x270;
 constexpr DWORD kAnimatedParachuteVtableRva = 0xAB4224;
 constexpr DWORD kOpenParachuteStateRvas[] = {0xD95E90, 0xD95E8C, 0xD95940};
 constexpr DWORD kFlyingState = 4;
@@ -36,7 +35,6 @@ using WriteVelocity = void(__thiscall*)(void*, const Velocity*);
 using ReadTimestep = float(__thiscall*)(void*, bool);
 using NormalizeVelocity = Velocity*(__thiscall*)(Velocity*);
 using UpdateCharacterState = void(__thiscall*)(void*, const BYTE*, Velocity*);
-using StepCharacterPhysics = void(__thiscall*)(void*, const BYTE*, float);
 using GetAnimationState = const DWORD*(__thiscall*)(void*);
 
 enum class Mode
@@ -73,6 +71,8 @@ struct PhysicsTrace
     Velocity command;
     bool commandPending;
     bool sawParachute;
+    DWORD launchThread;
+    const BYTE* character;
 };
 
 SRWLOCK physicsTraceLock = SRWLOCK_INIT;
@@ -84,8 +84,6 @@ Mode mode = Mode::PreRelease;
 bool loggingEnabled;
 thread_local Handoff handoff{};
 thread_local float glideTimestep;
-thread_local bool parachutePhysicsStep;
-thread_local DWORD canopyState;
 
 void Log(const char* line)
 {
@@ -159,6 +157,14 @@ Type ReadField(const void* object, size_t offset)
     return value;
 }
 
+const BYTE* LocalCharacter()
+{
+    const auto* manager = ReadField<const BYTE*>(image, kPlayerManagerRva);
+    const auto* player = manager ? ReadField<const BYTE*>(manager, 0x3570) : nullptr;
+    const auto* owner = player ? ReadField<const BYTE*>(player, 0x48) : nullptr;
+    return owner ? owner + kCharacterInterfaceOffset : nullptr;
+}
+
 DWORD GetCanopyState(const BYTE* character)
 {
     const auto* owner = character - kCharacterInterfaceOffset;
@@ -173,56 +179,6 @@ DWORD GetCanopyState(const BYTE* character)
         return 0;
 
     return *reinterpret_cast<GetAnimationState>(image + kGetAnimationStateRva)(animation);
-}
-
-void __fastcall StepParachutePhysics(void* physics, void*, const BYTE* input, float timestep)
-{
-    const auto step = reinterpret_cast<StepCharacterPhysics>(image + kStepCharacterPhysicsRva);
-    if (mode != Mode::GlideCarry)
-    {
-        step(physics, input, timestep);
-        return;
-    }
-
-    const auto* character = input - kCharacterPhysicsInputOffset;
-    const void* context = ReadField<const void*>(physics, kHavokContextOffset);
-    AcquireSRWLockShared(&physicsTraceLock);
-    const bool tracked = context && context == physicsTrace.context;
-    const ULONGLONG startedAt = physicsTrace.startedAt;
-    ReleaseSRWLockShared(&physicsTraceLock);
-
-    const bool previousStep = parachutePhysicsStep;
-    const DWORD previousCanopy = canopyState;
-    parachutePhysicsStep = false;
-    canopyState = tracked ? GetCanopyState(character) : 0;
-    if (canopyState)
-    {
-        for (const DWORD rva : kOpenParachuteStateRvas)
-        {
-            if (canopyState == ReadField<DWORD>(image, rva))
-            {
-                parachutePhysicsStep = true;
-                break;
-            }
-        }
-    }
-
-    if (tracked)
-    {
-        AcquireSRWLockExclusive(&physicsTraceLock);
-        if (physicsTrace.context == context && physicsTrace.startedAt == startedAt)
-        {
-            if (parachutePhysicsStep)
-                physicsTrace.sawParachute = true;
-            else if (physicsTrace.sawParachute)
-                physicsTrace = {};
-        }
-        ReleaseSRWLockExclusive(&physicsTraceLock);
-    }
-
-    step(physics, input, timestep);
-    canopyState = previousCanopy;
-    parachutePhysicsStep = previousStep;
 }
 
 void __fastcall TraceCharacterState(void* context, void*, BYTE* input, Velocity* output)
@@ -242,7 +198,7 @@ void __fastcall TraceCharacterState(void* context, void*, BYTE* input, Velocity*
     const ULONGLONG now = GetTickCount64();
     const ULONGLONG elapsed = now - trace.startedAt;
     const bool sample = loggingEnabled && elapsed <= kTraceWindowMs;
-    if (context != trace.context || (!sample && !parachutePhysicsStep))
+    if (context != trace.context || (!sample && mode != Mode::GlideCarry))
     {
         update(context, input, output);
         return;
@@ -250,6 +206,31 @@ void __fastcall TraceCharacterState(void* context, void*, BYTE* input, Velocity*
 
     const DWORD before = ReadField<DWORD>(context, 0x10);
     const BYTE fly = ReadField<BYTE>(input, 0x40);
+    const bool launchThread = GetCurrentThreadId() == trace.launchThread;
+    DWORD canopyState = 0;
+    bool parachutePhysicsStep = false;
+    if (mode == Mode::GlideCarry && launchThread && LocalCharacter() == trace.character)
+    {
+        canopyState = GetCanopyState(trace.character);
+        for (const DWORD rva : kOpenParachuteStateRvas)
+        {
+            if (canopyState && canopyState == ReadField<DWORD>(image, rva))
+            {
+                parachutePhysicsStep = true;
+                break;
+            }
+        }
+
+        AcquireSRWLockExclusive(&physicsTraceLock);
+        if (physicsTrace.context == context && physicsTrace.startedAt == trace.startedAt)
+        {
+            if (parachutePhysicsStep)
+                physicsTrace.sawParachute = true;
+            else if (physicsTrace.sawParachute)
+                physicsTrace = {};
+        }
+        ReleaseSRWLockExclusive(&physicsTraceLock);
+    }
     const auto requested = ReadField<Velocity>(input, 0x10);
     const auto incoming = ReadField<Velocity>(input, 0xA0);
     Velocity used = requested;
@@ -275,11 +256,12 @@ void __fastcall TraceCharacterState(void* context, void*, BYTE* input, Velocity*
 
     char line[320];
     std::snprintf(line, sizeof(line),
-                  "Havok +%llu ms (step %.3f ms): state %lu->%lu, fly %u, parachute %u (%08lx), "
+                  "Havok +%llu ms (step %.3f ms): state %lu->%lu, fly %u, parachute %u (%08lx), launch thread %u, "
                   "last glide command %.2f (%llu ms old), requested %.2f, incoming %.2f, "
                   "used %.2f, written %.2f%s.\r\n",
                   elapsed, ReadField<float>(input, 0x88) * 1000.0, before, after,
                   static_cast<unsigned>(fly), static_cast<unsigned>(parachutePhysicsStep), canopyState,
+                  static_cast<unsigned>(launchThread),
                   HorizontalSpeed(trace.command), commandAge,
                   HorizontalSpeed(requested), HorizontalSpeed(incoming), HorizontalSpeed(used),
                   HorizontalSpeed(*output), carried ? " (kept incoming glide)" : "");
@@ -343,7 +325,8 @@ void __fastcall SubmitLaunchVelocity(void* character, void*, const Velocity* vel
         const auto* physics = ReadField<const BYTE*>(character, kPhysicsCharacterOffset);
         void* context = physics ? ReadField<void*>(physics, kHavokContextOffset) : nullptr;
         AcquireSRWLockExclusive(&physicsTraceLock);
-        physicsTrace = {context, handoff.submittedAt, handoff.submittedAt, 0, *velocity, true, false};
+        physicsTrace = {context, handoff.submittedAt, handoff.submittedAt, 0, *velocity, true,
+                        false, GetCurrentThreadId(), static_cast<const BYTE*>(character)};
         ReleaseSRWLockExclusive(&physicsTraceLock);
     }
 }
@@ -466,15 +449,6 @@ const CallPatch patches[] = {
     {0x58FCB1, 17, {0x8D, 0x45, 0xB0, 0x50, 0x8D, 0x8D, 0xE0, 0xFE, 0xFF, 0xFF, 0x51,
                     0x8B, 0x8E, 0x84, 0x00, 0x00, 0x00, 0xE8, 0xD9, 0x4B, 0x03, 0x00},
      reinterpret_cast<std::uintptr_t>(&TraceCharacterState)},
-    {0x4672CC, 14, {0x40, 0x01, 0x00, 0x00, 0xD9, 0x1C, 0x24, 0x8D, 0x86, 0x70, 0x02,
-                    0x00, 0x00, 0x50, 0xE8, 0x81, 0x86, 0x12, 0x00, 0xD9, 0x45, 0x08},
-     reinterpret_cast<std::uintptr_t>(&StepParachutePhysics)},
-    {0x490BAD, 14, {0x40, 0x01, 0x00, 0x00, 0xD9, 0x1C, 0x24, 0x8D, 0x86, 0x70, 0x02,
-                    0x00, 0x00, 0x50, 0xE8, 0xA0, 0xED, 0x0F, 0x00, 0x8B, 0x7D, 0x0C},
-     reinterpret_cast<std::uintptr_t>(&StepParachutePhysics)},
-    {0x4DDB5D, 14, {0x40, 0x01, 0x00, 0x00, 0xD9, 0x1C, 0x24, 0x8D, 0x86, 0x70, 0x02,
-                    0x00, 0x00, 0x50, 0xE8, 0xF0, 0x1D, 0x0B, 0x00, 0xD9, 0x45, 0x08},
-     reinterpret_cast<std::uintptr_t>(&StepParachutePhysics)},
 };
 
 bool SupportedImage()
@@ -514,9 +488,6 @@ bool Install()
         {const_cast<BYTE*>(image + 0x181000), 0x1000, 0},
         {const_cast<BYTE*>(image + 0x1A9000), 0x3000, 0},
         {const_cast<BYTE*>(image + 0x58F000), 0x1000, 0},
-        {const_cast<BYTE*>(image + 0x467000), 0x1000, 0},
-        {const_cast<BYTE*>(image + 0x490000), 0x1000, 0},
-        {const_cast<BYTE*>(image + 0x4DD000), 0x1000, 0},
     };
 
     for (auto& region : regions)
@@ -564,6 +535,6 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
         return;
     }
 
-    Log(Install() ? "JC2 Parachute Momentum Fix 0.2.6 preview: hooks installed.\r\n"
+    Log(Install() ? "JC2 Parachute Momentum Fix 0.2.7 preview: hooks installed.\r\n"
                   : "JC2 Parachute Momentum Fix: unable to change code protection.\r\n");
 }

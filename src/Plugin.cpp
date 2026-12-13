@@ -45,10 +45,14 @@ constexpr DWORD kCharacterEventRva = 0x33F7F0;
 constexpr DWORD kReelHookHitEventRva = 0xD96B7C;
 constexpr DWORD kReelUpperHookHitRva = 0xD968A8;
 constexpr DWORD kReelFireEventRva = 0xD96F64;
+constexpr DWORD kReelMissedEventRva = 0xD967F4;
+constexpr DWORD kReelUpperMissedRva = 0xD965E0;
 constexpr DWORD kStateTokenRva = 0x3F5240;
 constexpr DWORD kWaitingForHookRva = 0xD96BE4;
 constexpr DWORD kAttachWorldAnchorRva = 0x138470;
 constexpr DWORD kDeleteWireRva = 0x16B250;
+constexpr DWORD kParachuteInputRva = 0x1DD210;
+constexpr DWORD kAngleReleaseCallRva = 0x103B48;
 constexpr DWORD kWallMovementRva = 0x3EBC20;
 constexpr ULONGLONG kReelHandoffWindowMs = 900;
 constexpr ULONGLONG kReelRetryIntervalMs = 40;
@@ -76,6 +80,7 @@ using StateToken = const unsigned*(__thiscall*)(const void*, unsigned);
 using AttachWorldAnchor = void(__thiscall*)(void*, const Velocity*, const Velocity*, unsigned,
                                             const void*, const void*, const void*, const void*);
 using DeleteWire = void*(__thiscall*)(void*, unsigned);
+using ParachuteInput = void(__thiscall*)(void*, const BYTE*, void*);
 
 enum class Mode
 {
@@ -140,6 +145,8 @@ struct TrackedRope
     const BYTE* owner;
     void* device;
     ULONGLONG startedAt;
+    bool manualCut;
+    bool reportedAngleRelease;
 };
 
 struct ReelHandoff
@@ -164,6 +171,7 @@ std::atomic<PlayerAim> nextPlayerAim{};
 thread_local Handoff handoff{};
 thread_local float glideTimestep;
 thread_local GlideRopeStep ropeStep{};
+thread_local const BYTE* parachuteInputOwner;
 SRWLOCK ropeLock = SRWLOCK_INIT;
 TrackedRope trackedRope{};
 ReelHandoff reelHandoff{};
@@ -284,7 +292,7 @@ void EndGlide(void* canopy, const char* event, const void* caller)
     }
     const auto rope = ropeEnabled ? TakeRope(canopy) : TrackedRope{};
     const auto callerRva = reinterpret_cast<std::uintptr_t>(caller) - reinterpret_cast<std::uintptr_t>(image);
-    if (rope.wire && rope.state.length > 0.0f && callerRva == kParachuteExitCallerRva && nextPlayerAim.load())
+    if (rope.wire && rope.manualCut && callerRva == kParachuteExitCallerRva && nextPlayerAim.load())
     {
         AcquireSRWLockExclusive(&ropeLock);
         const auto now = GetTickCount64();
@@ -300,8 +308,9 @@ void EndGlide(void* canopy, const char* event, const void* caller)
     if (loggingEnabled && (rope.wire || carryWasActive))
     {
         char line[136];
-        std::snprintf(line, sizeof(line), "Native canopy %s at %lu ms (caller RVA %08lX, rope active %u).\r\n",
-                      event, GetTickCount(), static_cast<unsigned long>(callerRva), static_cast<unsigned>(rope.wire != nullptr));
+        std::snprintf(line, sizeof(line), "Native canopy %s at %lu ms (caller RVA %08lX, rope active %u, manual cut %u).\r\n",
+                      event, GetTickCount(), static_cast<unsigned long>(callerRva),
+                      static_cast<unsigned>(rope.wire != nullptr), static_cast<unsigned>(rope.manualCut));
         Log(line);
     }
 }
@@ -568,6 +577,79 @@ const BYTE* FixedPlayerWire(const void* device, const BYTE* owner)
                    !ReadField<const void*>(anchor, 0x58) ? wire : nullptr;
 }
 
+bool InParachute(const BYTE* owner)
+{
+    return owner && ReadField<const void*>(owner, 0x48C) &&
+           reinterpret_cast<InMovementState>(image + kParachuteMovementRva)(owner);
+}
+
+bool __fastcall MarkManualCut(const BYTE* owner, void*, int reason)
+{
+    const auto detach = reinterpret_cast<Detach>(image + kDetachRva);
+    if (owner != LocalPlayerOwner() || !InParachute(owner))
+        return detach(const_cast<BYTE*>(owner), reason);
+
+    AcquireSRWLockExclusive(&ropeLock);
+    if (trackedRope.owner == owner && trackedRope.wire && trackedRope.state.length > 0.0f)
+        trackedRope.manualCut = true;
+    ReleaseSRWLockExclusive(&ropeLock);
+    return detach(const_cast<BYTE*>(owner), reason);
+}
+
+void __fastcall ReadParachuteInput(void* binding, void*, const BYTE* owner, void* input)
+{
+    struct RestoreInputOwner
+    {
+        const BYTE* previous;
+        ~RestoreInputOwner() { parachuteInputOwner = previous; }
+    } restore{parachuteInputOwner};
+    parachuteInputOwner = owner;
+    reinterpret_cast<ParachuteInput>(image + kParachuteInputRva)(binding, owner, input);
+}
+
+void __fastcall KeepRopeOutsideAimCone(void* device)
+{
+    const auto* owner = parachuteInputOwner;
+    const auto* wire = owner && owner == LocalPlayerOwner() && InParachute(owner) ? FixedPlayerWire(device, owner) : nullptr;
+    if (!wire)
+    {
+        reinterpret_cast<ReleaseWire>(image + kReleaseWireRva)(device);
+        return;
+    }
+
+    AcquireSRWLockExclusive(&ropeLock);
+    const bool first = trackedRope.wire == wire && !trackedRope.reportedAngleRelease;
+    if (first)
+        trackedRope.reportedAngleRelease = true;
+    ReleaseSRWLockExclusive(&ropeLock);
+    if (first)
+        Log("Parachute rope stayed attached outside the stock grapple cone.\r\n");
+}
+
+bool InstallAngleReleaseGuard()
+{
+    constexpr LONG64 expected = 0xC25D5E0024C963E8LL;
+    static_assert(kAngleReleaseCallRva % alignof(LONG64) == 0);
+    if (ReadField<LONG64>(image, kAngleReleaseCallRva) != expected)
+        return false;
+
+    auto* address = const_cast<BYTE*>(image + kAngleReleaseCallRva);
+    const auto displacement = static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(&KeepRopeOutsideAimCone) -
+                                                          reinterpret_cast<std::uintptr_t>(address + 5));
+    LONG64 replacement = expected;
+    std::memcpy(reinterpret_cast<BYTE*>(&replacement) + 1, &displacement, sizeof(displacement));
+    DWORD oldProtection;
+    if (!VirtualProtect(address, sizeof(LONG64), PAGE_EXECUTE_READWRITE, &oldProtection))
+        return false;
+
+    const auto previous = InterlockedCompareExchange64(reinterpret_cast<volatile LONG64*>(address), replacement, expected);
+    if (previous == expected)
+        FlushInstructionCache(GetCurrentProcess(), address, sizeof(LONG64));
+    DWORD ignored;
+    VirtualProtect(address, sizeof(LONG64), oldProtection, &ignored);
+    return previous == expected;
+}
+
 bool SamePoint(const Velocity& a, const Velocity& b)
 {
     return a.x == b.x && a.y == b.y && a.z == b.z;
@@ -632,19 +714,61 @@ void ReattachForNativeReel(const TrackedRope& rope)
     Log("Native reel fallback could not start from the original world anchor.\r\n");
 }
 
+void EndPreparedReel(const BYTE* owner, const ReelHandoff& pending)
+{
+    if (!pending.prepared || owner != LocalPlayerOwner() || InParachute(owner))
+        return;
+
+    const auto movement = reinterpret_cast<StateToken>(image + kStateTokenRva);
+    if (*movement(owner, 0) != ReadField<unsigned>(image, kWaitingForHookRva))
+        return;
+
+    const auto sendEvent = reinterpret_cast<CharacterEvent>(image + kCharacterEventRva);
+    sendEvent(owner, image + kReelUpperMissedRva, 2);
+    sendEvent(owner, image + kReelMissedEventRva, 0);
+    Log("Cleared the reel's hook-wait state after the handoff ended.\r\n");
+}
+
+void TraceStockReel(const BYTE* owner)
+{
+    thread_local const void* lastWire;
+    thread_local unsigned lastState;
+    const auto* actions = ReadField<const void*>(owner, 0x484);
+    const auto* device = actions ? ReadField<const void*>(actions, 0xD0) : nullptr;
+    const auto* wire = device ? ReadField<const void*>(device, 0x128) : nullptr;
+    if (!wire || InParachute(owner))
+    {
+        lastWire = nullptr;
+        return;
+    }
+    const auto state = *reinterpret_cast<StateToken>(image + kStateTokenRva)(owner, 0);
+    if (wire != lastWire || state != lastState)
+    {
+        lastWire = wire;
+        lastState = state;
+        char line[120];
+        std::snprintf(line, sizeof(line), "Stock grapple wire attached outside parachute at %lu ms (movement %08X).\r\n",
+                      GetTickCount(), state);
+        Log(line);
+    }
+}
+
 void __fastcall TryNativeReel(void* controller)
 {
     nextPlayerAim.load()(controller);
+    const auto* owner = LocalPlayerOwner();
+    if (!owner || ReadField<const void*>(controller, 0x40) != owner)
+        return;
+    if (loggingEnabled)
+        TraceStockReel(owner);
 
     AcquireSRWLockShared(&ropeLock);
     auto pending = reelHandoff;
     ReleaseSRWLockShared(&ropeLock);
     const auto now = GetTickCount64();
-    if (!pending.rope.wire || now < pending.nextAttemptAt ||
-        ReadField<const void*>(controller, 0x40) != pending.rope.owner)
+    if (!pending.rope.wire || now < pending.nextAttemptAt || owner != pending.rope.owner)
         return;
 
-    const auto* owner = LocalPlayerOwner();
     auto* device = pending.rope.device;
     const auto* actions = owner == pending.rope.owner ? ReadField<const void*>(owner, 0x484) : nullptr;
     const bool sameDevice = actions && ReadField<const void*>(actions, 0xD0) == device;
@@ -655,7 +779,7 @@ void __fastcall TryNativeReel(void* controller)
         reinterpret_cast<ReadAnchor>(image + kReadAnchorRva)(device, &anchor);
     const bool sameAnchor = sameWire && SamePoint(anchor, pending.rope.anchor);
     const bool expired = now - pending.queuedAt >= kReelHandoffWindowMs;
-    const bool ready = sameDevice && !reinterpret_cast<InMovementState>(image + kParachuteMovementRva)(owner);
+    const bool ready = sameDevice && !InParachute(owner);
     if ((sameAnchor || wireCleared) && !ready && !expired)
         return;
 
@@ -667,10 +791,15 @@ void __fastcall TryNativeReel(void* controller)
     ReleaseSRWLockExclusive(&ropeLock);
     if (!ownsRequest)
         return;
-    if (ready && wireCleared && !expired)
+    if (ready && wireCleared)
     {
-        Log("Native reel handoff lost the wire during parachute exit. Trying the original world anchor.\r\n");
-        ReattachForNativeReel(pending.rope);
+        if (!expired)
+        {
+            Log("Native reel handoff lost the wire during parachute exit. Trying the original world anchor.\r\n");
+            ReattachForNativeReel(pending.rope);
+        }
+        if (!ReadField<const void*>(device, 0x128))
+            EndPreparedReel(owner, pending);
         return;
     }
     if (!sameAnchor)
@@ -704,6 +833,8 @@ void __fastcall TryNativeReel(void* controller)
         else
             reinterpret_cast<ReleaseWire>(image + kReleaseWireRva)(device);
     }
+    if (!ReadField<const void*>(device, 0x128))
+        EndPreparedReel(owner, pending);
     Log("The direct native reel handoff ended without accepting the original wire.\r\n");
 }
 
@@ -731,7 +862,7 @@ Velocity* __fastcall CaptureRopeAnchor(void* device, void*, Velocity* anchor)
         {
             const auto* endpoint = ReadField<const void*>(ropeStep.wire, 0x24);
             trackedRope = {ropeStep.canopy, ropeStep.wire, *anchor, ReadField<Velocity>(endpoint, 0x30),
-                           ReadField<unsigned>(endpoint, 0x40), {}, false, owner, device, GetTickCount64()};
+                           ReadField<unsigned>(endpoint, 0x40), {}, false, owner, device, GetTickCount64(), false, false};
         }
         ReleaseSRWLockExclusive(&ropeLock);
         if (started && loggingEnabled)
@@ -778,7 +909,7 @@ bool __fastcall KeepCanopyDuringReel(void* action, void*, const BYTE* character)
 {
     const auto* owner = LocalPlayerOwner();
     if (owner && character == owner + kCharacterInterfaceOffset && ReadField<BYTE>(owner, 0x47C) &&
-        GetCanopy(character))
+        GetCanopy(character) && InParachute(owner))
     {
         const auto* actions = ReadField<const void*>(owner, 0x484);
         const auto* device = actions ? ReadField<const void*>(actions, 0xD0) : nullptr;
@@ -873,6 +1004,8 @@ void InstallReelGuard(const BYTE* character)
                 : "Canopy reel guard could not install its reel callback.\r\n");
     if (guarded)
         InstallReelHandoff();
+    Log(InstallAngleReleaseGuard() ? "Parachute rope aim-cone guard installed on the player glide update.\r\n"
+                                   : "Parachute rope could not install the aim-cone guard.\r\n");
     if (loggingEnabled && !SwapSlot(kWireVtableRva, reinterpret_cast<void*>(&TraceWireDeletion), image + kDeleteWireRva))
         Log("Native wire deletion diagnostics could not attach.\r\n");
 }
@@ -880,7 +1013,7 @@ void InstallReelGuard(const BYTE* character)
 void __fastcall DeferCloseRangeRelease(void* device)
 {
     const auto* owner = LocalPlayerOwner();
-    if (owner && ReadField<BYTE>(owner, 0x47C))
+    if (owner && ReadField<BYTE>(owner, 0x47C) && InParachute(owner))
     {
         const auto* character = owner + kCharacterInterfaceOffset;
         const auto* canopy = GetCanopy(character);
@@ -998,7 +1131,7 @@ void LimitFreeGlide(const void* character, Velocity& command)
         return;
 
     const auto* canopy = GetCanopy(ropeStep.character);
-    if (!canopy)
+    if (!canopy || !InParachute(owner))
         return;
 
     const auto* actions = ReadField<const void*>(owner, 0x484);
@@ -1098,6 +1231,12 @@ const CallPatch patches[] = {
     {0x1AB446, 15, {0x8D, 0x85, 0xA0, 0xFE, 0xFF, 0xFF, 0x8D, 0x9F, 0xF0, 0x00, 0x00,
                     0x00, 0x50, 0x8B, 0xCB, 0xE8, 0x46, 0xCB, 0x2B, 0x00, 0x8B, 0xB5},
      reinterpret_cast<std::uintptr_t>(&SubmitGlideVelocity)},
+    {0x1AB552, 10, {0x24, 0x07, 0x3C, 0x02, 0x75, 0x17, 0x6A, 0x00, 0x8B, 0xCF, 0xE8,
+                    0x0F, 0xF1, 0x18, 0x00, 0x8B, 0x13, 0x8B, 0x42, 0x74, 0x68, 0xD0},
+     reinterpret_cast<std::uintptr_t>(&MarkManualCut), true},
+    {0x1AB61A, 14, {0x56, 0x8B, 0xB5, 0xAC, 0xFE, 0xFF, 0xFF, 0x57, 0x8D, 0x8E, 0x24,
+                    0x01, 0x00, 0x00, 0xE8, 0xE3, 0x1B, 0x03, 0x00, 0x8B, 0xCF, 0xE8},
+     reinterpret_cast<std::uintptr_t>(&ReadParachuteInput), true},
     {0x1C30BD, 8, {0xDF, 0xF1, 0xDD, 0xD8, 0x76, 0x98, 0x8B, 0xCB, 0xE8, 0xE6, 0xD3,
                    0x18, 0x00, 0x8D, 0x4D, 0xF8, 0xE8, 0xDE, 0x2A, 0xF9, 0xFF, 0x5F},
      reinterpret_cast<std::uintptr_t>(&DeferCloseRangeRelease), true},

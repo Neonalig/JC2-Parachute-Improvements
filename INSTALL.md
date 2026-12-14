@@ -9,7 +9,7 @@
 
 With `Logging=1`, the plugin records the native controller callback and the controller and Havok thread IDs.
 
-1. Check **PC Controls > Wingsuit**, then load a save and confirm Rico can move. With logging enabled, look for `Character physics attached on the native player controller thread.`
+1. Check **PC Controls > Wingsuit**, then load a save and confirm Rico can move. With logging enabled, look for `Character physics attached through the native Havok state callbacks.`
 2. Jump off a ridge and press E. Dive with W, flare with S, turn with A/D, then use Space to open the chute. Press E again from the chute. Repeat from a fixed grapple.
 3. Grapple a fixed point while flying. Pull up around a lip to check crest release. On a second pass tap or hold Ctrl to detach and brake. Confirm walking and vehicle controls still use their usual bindings.
 4. Brush a hillside and then approach a solid wall at moderate speed. Check for a slide or recovery without passing through the surface. Check water entry, death, and entering a vehicle.

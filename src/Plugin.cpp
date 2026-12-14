@@ -225,6 +225,15 @@ CheckCondition nextWingAboveWater;
 void InstallWireReleaseGuards();
 void InstallWingsuitPose();
 void InstallWingsuitGameplayHooks();
+bool InstallCharacterPhysics();
+
+struct LocalPlayer
+{
+    const BYTE* owner;
+    const void* device;
+};
+
+LocalPlayer FindLocalPlayer();
 void __fastcall DeferCloseRangeRelease(void* device);
 bool UpdateWingsuitPhysics(void* context, BYTE* input, Velocity* output, UpdateCharacterState update);
 bool ActiveWingsuit(const BYTE* owner);
@@ -1146,16 +1155,13 @@ void __fastcall UpdateWingsuit(void* controller)
 {
     using namespace wingsuit;
     nextWingsuitAim.load()(controller);
-    if (!wingsuitInstalled)
-        return;
-
     const auto current = GetCurrentThreadId();
     DWORD expected = 0;
     const auto thread = wingsuitControllerThread.load();
     if (thread && thread != current)
         return;
 
-    const auto* owner = LocalPlayerOwner();
+    const auto* owner = FindLocalPlayer().owner;
     if (!owner)
     {
         if (thread == current)
@@ -1164,7 +1170,14 @@ void __fastcall UpdateWingsuit(void* controller)
     }
     if (ReadField<const BYTE*>(controller, 0x40) != owner)
         return;
-    if (!thread && !wingsuitControllerThread.compare_exchange_strong(expected, current) && expected != current)
+    if (!thread)
+    {
+        if (!wingsuitControllerThread.compare_exchange_strong(expected, current))
+            return;
+        const bool physicsAttached = InstallCharacterPhysics();
+        wingsuitInstalled.store(physicsAttached && wingsuitRequested);
+    }
+    if (!wingsuitInstalled)
         return;
 
     const auto dt = FocusedSimulationStep();
@@ -1658,13 +1671,7 @@ bool CallbackFromModule(const void* callback, HMODULE module)
         page.AllocationBase == module && page.State == MEM_COMMIT && page.Protect == PAGE_EXECUTE_READ;
 }
 
-struct WingsuitPlayer
-{
-    const BYTE* owner;
-    const void* device;
-};
-
-WingsuitPlayer FindWingsuitPlayer()
+LocalPlayer FindLocalPlayer()
 {
     __try
     {
@@ -1683,10 +1690,9 @@ WingsuitPlayer FindWingsuitPlayer()
     }
 }
 
-bool AttachWingsuitAim()
+bool AttachLocalPlayerAim(const void* aim)
 {
     AcquireSRWLockExclusive(&playerAimSlotLock);
-    const auto* aim = ReadField<const void*>(image, kPlayerAimSlotRva);
     const auto* original = aim == reinterpret_cast<const void*>(&TryNativeReel)
         ? reinterpret_cast<const void*>(nextPlayerAim.load()) : aim;
     const auto tether = GetModuleHandleW(L"JC2IndependentTether.asi");
@@ -1698,56 +1704,52 @@ bool AttachWingsuitAim()
     {
         nextWingsuitAim.store(reinterpret_cast<PlayerAim>(const_cast<void*>(aim)));
         attached = SwapSlot(kPlayerAimSlotRva, reinterpret_cast<void*>(&UpdateWingsuit), aim);
-        wingsuitInstalled.store(attached);
     }
     ReleaseSRWLockExclusive(&playerAimSlotLock);
     return attached;
 }
 
-DWORD WINAPI WaitForWingsuitArm(void*)
+DWORD WINAPI WaitForLocalPlayer(void*)
 {
-    bool keyHeld = true;
-    unsigned samplesLeft = 0;
-    WingsuitPlayer previous{};
+    LocalPlayer previous{};
+    const void* previousAim = nullptr;
     for (;;)
     {
-        Sleep(50);
-        DWORD foregroundProcess{};
-        GetWindowThreadProcessId(GetForegroundWindow(), &foregroundProcess);
-        const bool down = (GetAsyncKeyState(VK_F10) & 0x8000) != 0;
-        if (down && !keyHeld && foregroundProcess == GetCurrentProcessId())
-        {
-            samplesLeft = 20;
-            previous = {};
-            Log("Wingsuit activation requested with F10.\r\n");
-        }
-        keyHeld = down;
-        if (!samplesLeft || foregroundProcess != GetCurrentProcessId())
-            continue;
-
-        const auto player = FindWingsuitPlayer();
+        const auto player = FindLocalPlayer();
+        const auto* aim = ReadField<const void*>(image, kPlayerAimSlotRva);
         if (player.owner && player.owner == previous.owner && player.device == previous.device &&
-            AttachWingsuitAim())
+            aim == previousAim && AttachLocalPlayerAim(aim))
         {
-            Log("Wingsuit attached to the native aim callback. Waiting for the local controller and Havok steps.\r\n");
+            Log("Local player found. Waiting for the native controller update.\r\n");
             return 0;
         }
         previous = player;
-        if (--samplesLeft == 0)
-            Log("Wingsuit activation deferred. Wait for the player and native aim callback, then press F10.\r\n");
+        previousAim = aim;
+        Sleep(50);
     }
 }
 
-void WaitForWingsuitActivation()
+void WatchForLocalPlayer()
 {
-    const auto worker = CreateThread(nullptr, 0, &WaitForWingsuitArm, nullptr, 0, nullptr);
+    const auto worker = CreateThread(nullptr, 0, &WaitForLocalPlayer, nullptr, 0, nullptr);
     if (!worker)
     {
-        Log("Wingsuit could not start the activation watcher.\r\n");
+        Log("Could not start the local player watcher.\r\n");
         return;
     }
     CloseHandle(worker);
-    Log("Wingsuit preview waiting for F10 after loading a save.\r\n");
+    Log("Waiting for the local player before attaching the character physics hook.\r\n");
+}
+
+bool InstallCharacterPhysics()
+{
+    const bool attached = InstallReleaseGuard(0x58FCC0, 2, static_cast<LONG64>(0x8B00034BD9E80000ULL),
+        reinterpret_cast<std::uintptr_t>(&TraceCharacterState));
+    if (!attached)
+        Log("Character physics hook unavailable. Keeping the native character update.\r\n");
+    else
+        Log("Character physics attached on the native player controller thread.\r\n");
+    return attached;
 }
 
 bool WantsWingsuitPose(const void* context)
@@ -2141,9 +2143,6 @@ const CallPatch patches[] = {
     {0x1C30BD, 8, {0xDF, 0xF1, 0xDD, 0xD8, 0x76, 0x98, 0x8B, 0xCB, 0xE8, 0xE6, 0xD3,
                    0x18, 0x00, 0x8D, 0x4D, 0xF8, 0xE8, 0xDE, 0x2A, 0xF9, 0xFF, 0x5F},
      reinterpret_cast<std::uintptr_t>(&DeferCloseRangeRelease), true},
-    {0x58FCB1, 17, {0x8D, 0x45, 0xB0, 0x50, 0x8D, 0x8D, 0xE0, 0xFE, 0xFF, 0xFF, 0x51,
-                    0x8B, 0x8E, 0x84, 0x00, 0x00, 0x00, 0xE8, 0xD9, 0x4B, 0x03, 0x00},
-     reinterpret_cast<std::uintptr_t>(&TraceCharacterState)},
 };
 
 bool SupportedImage()
@@ -2193,7 +2192,6 @@ bool Install()
         {const_cast<BYTE*>(image + 0x181000), 0x1000, 0},
         {const_cast<BYTE*>(image + 0x1A9000), 0x3000, 0},
         {const_cast<BYTE*>(image + 0x1C3000), ropeEnabled ? SIZE_T{0x1000} : SIZE_T{0}, 0},
-        {const_cast<BYTE*>(image + 0x58F000), 0x1000, 0},
     };
 
     for (auto& region : regions)
@@ -2275,6 +2273,6 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
     const bool installed = Install();
     Log(installed ? "JC2 Parachute Momentum Fix " JC2_FIX_VERSION " hooks installed.\r\n"
                   : "JC2 Parachute Momentum Fix: unable to change code protection.\r\n");
-    if (installed && wingsuitRequested)
-        WaitForWingsuitActivation();
+    if (installed && (wingsuitRequested || mode == Mode::GlideCarry || loggingEnabled))
+        WatchForLocalPlayer();
 }

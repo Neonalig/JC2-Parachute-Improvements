@@ -10,14 +10,14 @@
 With `Logging=1`, the plugin records the native controller callback and the controller and Havok thread IDs.
 
 1. Check **PC Controls > Wingsuit** for the default bindings, **Accept Changes**, and the close button. Load a save and confirm Rico can move. With logging enabled, look for `Character physics attached through the native Havok state callbacks.`
-2. Jump off a ridge. Check that **Deploy Wingsuit** shows your binding in the HUD, then tap it. Dive with W, flare with S, and turn with A/D. Press Space to open the chute, then tap **Deploy Wingsuit** once to cut the chute and glide. Repeat while reeling toward a fixed point. Check that forward speed carries through the chute cut. The prompt should disappear in wingsuit flight, on landing, and during ragdoll.
+2. Jump off a ridge. Check that **Deploy Wingsuit** shows your binding in the HUD, then tap it. Dive with W, flare with S, and bank with A/D. Orbit with the mouse and check that the flight direction stays steady. Check that a low-speed flare cannot climb. Press Space to open the chute, then tap **Deploy Wingsuit** once to cut the chute and glide. Repeat while reeling toward a fixed point. Check that forward speed carries through the chute cut. The prompt should disappear in wingsuit flight, on landing, and during ragdoll.
 3. Tap Deploy Wingsuit during flight and check the suit stays open and the deploy prompt stays hidden. Grapple a fixed point, pull up around a lip, and check that the rope adds speed and lift without closing the suit.
 4. Hold Ctrl while flying low over level ground. Check that Rico slows and returns to walking on contact. In open air, check that a brief tap slows the glide and a full brake folds the suit only once speed is low. Confirm walking and vehicle controls still use their usual bindings.
 5. Brush a hillside and then approach a solid wall at moderate speed. Check for a slide or recovery without passing through the surface. Check water entry, death, and entering a vehicle.
 6. Set `Enabled=1` under `[WingsuitBooster]` and restart. Hold E from level ground, use Shift until the boost runs out, and release Shift to recharge. Hold Ctrl and Shift together to check the powered climb.
 7. If a route fails, include the FPS and `JC2ParachuteMomentumFix.log`. For menu issues, include `JC2AssetComposition.log`.
 
-The preview reuses Rico's stock skydive animations and has no separate suit mesh. Launch and collision feel need in-game testing.
+The preview banks Rico's stock skydive pose with the flight direction. Set `CameraDistanceScale` under `[Wingsuit]` to adjust the orbit distance.
 
 # Modes
 

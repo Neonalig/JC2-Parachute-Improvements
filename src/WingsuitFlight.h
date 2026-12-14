@@ -6,6 +6,8 @@ namespace wingsuit
 {
 constexpr float kGravity = 9.81f;
 constexpr float kRadians = 0.0174532925f;
+constexpr float kMaxBank = 43.0f * kRadians;
+constexpr RopeTuning kWingsuitRope{36.0f, 0.8f, 40.0f, 52.0f};
 
 struct Tuning
 {
@@ -39,6 +41,7 @@ struct Controls
 struct Flight
 {
     float charge = 1.0f;
+    float bank{};
     bool empty{};
 };
 
@@ -54,8 +57,10 @@ inline Velocity BeginGlide(Velocity incoming, Velocity facing)
     if (!std::isfinite(speed) || speed < 0.1f)
         return {};
     const float horizontal = HorizontalSpeed(incoming);
+    if (incoming.y > 0.0f)
+        return {incoming.x, std::min(incoming.y, horizontal * 0.14f), incoming.z};
     const auto direction = horizontal > 0.7f ? Scale(incoming, 1.0f / horizontal) : facing;
-    const float pitch = std::clamp(std::atan2(incoming.y, horizontal), -60.0f * kRadians, 25.0f * kRadians);
+    const float pitch = std::max(std::atan2(incoming.y, horizontal), -60.0f * kRadians);
     const float forward = speed * std::cos(pitch);
     return {direction.x * forward, speed * std::sin(pitch), direction.z * forward};
 }
@@ -71,6 +76,12 @@ inline bool BrakedOut(const Tuning& tuning, const Booster& booster, const Flight
 inline float Approach(float value, float target, float delta)
 {
     return value + std::clamp(target - value, -delta, delta);
+}
+
+inline float SteeringAuthority(float speed, float stallSpeed)
+{
+    const float start = stallSpeed * 0.35f;
+    return std::clamp((speed - start) / (stallSpeed - start), 0.0f, 1.0f);
 }
 
 inline Velocity StepFlight(Flight& flight, const Tuning& tuning, const Booster& booster, Controls controls,
@@ -97,12 +108,17 @@ inline Velocity StepFlight(Flight& flight, const Tuning& tuning, const Booster& 
     const float horizontal = HorizontalSpeed(incoming);
     float speed = Speed(incoming);
     const float authority = std::clamp(std::max(speed, thrust) / tuning.stallSpeed, 0.0f, 1.0f);
-    const float yaw = (horizontal > 0.7f ? std::atan2(incoming.x, incoming.z) : std::atan2(facing.x, facing.z)) +
-                      controls.yaw * tuning.turnRate * kRadians * authority * authority * dt *
-                      (controls.brake ? 1.6f : 1.0f);
+    const float steering = SteeringAuthority(horizontal, tuning.stallSpeed);
+    const float bankTarget = std::clamp(controls.yaw, -1.0f, 1.0f) * kMaxBank * steering;
+    flight.bank = Approach(flight.bank, bankTarget, 125.0f * kRadians * dt);
+    const float turnLimit = tuning.turnRate * kRadians;
+    const float bankTurn = 1.45f * kGravity * std::tan(flight.bank) / std::max(horizontal, tuning.stallSpeed);
+    const float track = horizontal > 0.7f ? std::atan2(incoming.x, incoming.z) : std::atan2(facing.x, facing.z);
+    const float yaw = track + std::clamp(bankTurn, -turnLimit, turnLimit) * steering * dt;
     const float glide = std::atan(1.0f / tuning.glideRatio);
     const float dive = tuning.maxDive * kRadians;
-    const float climb = tuning.maxClimb * kRadians;
+    const float climbReserve = std::clamp((horizontal - tuning.stallSpeed) / (tuning.stallSpeed * 1.15f), 0.0f, 1.0f);
+    const float climb = tuning.maxClimb * kRadians * climbReserve;
     const float input = std::clamp(controls.pitch, -1.0f, 1.0f);
     float target = -glide + input * (input >= 0.0f ? climb + glide : dive - glide);
     const float stallPitch = -std::min(dive, 40.0f * kRadians);
@@ -119,7 +135,10 @@ inline Velocity StepFlight(Flight& flight, const Tuning& tuning, const Booster& 
     const float brake = controls.brake && thrust == 0.0f ? speed * tuning.airBrake : 0.0f;
     speed = std::max(0.0f, speed + (thrust - kGravity * std::sin(pitch) - drag - brake) * dt);
     const float plane = speed * std::cos(pitch);
-    const Velocity velocity{plane * std::sin(yaw), speed * std::sin(pitch), plane * std::cos(yaw)};
+    const float climbLimit = horizontal * std::tan(climb);
+    const float vertical = thrust > 0.0f ? speed * std::sin(pitch) :
+                           std::min(speed * std::sin(pitch), std::max(climbLimit, incoming.y - kGravity * dt));
+    const Velocity velocity{plane * std::sin(yaw), vertical, plane * std::cos(yaw)};
     const Velocity pulled = Add(velocity, Scale(ropeAcceleration, dt));
     const float cap = booster.enabled ? std::max(tuning.maxSpeed, booster.maxSpeed) : tuning.maxSpeed;
     const float pulledSpeed = Speed(pulled);

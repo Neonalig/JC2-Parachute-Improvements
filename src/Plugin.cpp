@@ -32,6 +32,11 @@ constexpr DWORD kCanopyCloseRva = 0x1A7230;
 constexpr DWORD kCanopyCloseNowRva = 0x349000;
 constexpr DWORD kCanopyGlideSlotRva = 0xAC24C4;
 constexpr DWORD kCanopyGlideRva = 0x1A9950;
+constexpr DWORD kSkyDiveUpdateSlotRva = 0xAC2C38;
+constexpr DWORD kSkyDiveUpdateRva = 0x219510;
+constexpr DWORD kFreefallCameraSlotRva = 0xAB8234;
+constexpr DWORD kFreefallCameraRva = 0x252160;
+constexpr DWORD kSubmitAirPoseRva = 0x4812B0;
 constexpr DWORD kCanopyLaunchSlotRva = 0xAC2FF4;
 constexpr DWORD kCanopyLaunchRva = 0x1819E0;
 constexpr DWORD kReadAnchorRva = 0x278000;
@@ -83,6 +88,8 @@ using ReadTimestep = float(__thiscall*)(void*, bool);
 using HavokStep = void(__thiscall*)(void*, void*, BYTE*, Velocity*);
 using CloseCanopy = void(__thiscall*)(void*);
 using CanopyGlide = void(__thiscall*)(void*, const void*, void*);
+using FreefallCamera = void(__thiscall*)(void*, void*);
+std::atomic<FreefallCamera> nextFreefallCamera{};
 using CanopyLaunch = void(__thiscall*)(void*, const void*);
 using ReadAnchor = Velocity*(__thiscall*)(void*, Velocity*);
 using ReleaseWire = void(__thiscall*)(void*);
@@ -207,6 +214,7 @@ bool wingsuitRequested = true;
 std::atomic<bool> wingsuitInstalled{};
 std::atomic<PlayerAim> nextWingsuitAim{};
 wingsuit::Tuning wingsuitTuning;
+float wingsuitCameraDistance = 1.7f;
 wingsuit::Booster wingsuitBooster;
 wingsuit::Session wingsuitSession;
 SRWLOCK wingsuitLock = SRWLOCK_INIT;
@@ -297,6 +305,7 @@ void LoadWingsuitSettings(const wchar_t* path)
     t.maxDive = WingsuitSetting(path, flight, L"DiveAngle", t.maxDive, 35.0f, 85.0f);
     t.maxClimb = WingsuitSetting(path, flight, L"ClimbAngle", t.maxClimb, 10.0f, 50.0f);
     t.airBrake = WingsuitSetting(path, flight, L"AirBrake", t.airBrake, 0.5f, 6.0f);
+    wingsuitCameraDistance = WingsuitSetting(path, flight, L"CameraDistanceScale", wingsuitCameraDistance, 1.0f, 2.8f);
     auto& b = wingsuitBooster;
     b.acceleration = WingsuitSetting(path, boost, L"Acceleration", b.acceleration, 5.0f, 60.0f);
     b.maxSpeed = std::max(t.maxSpeed, WingsuitSetting(path, boost, L"MaxSpeed", b.maxSpeed, t.maxSpeed, 115.0f));
@@ -1151,7 +1160,7 @@ void FinishWingsuitPhysics(void* context, BYTE* input, Velocity* output, const W
         RopeStep rope{};
         if (session.wire && !session.releaseRope)
             rope = ReelRope(session.rope, Subtract(session.anchor, session.position), incoming, dt,
-                            -session.controls.pitch);
+                            -session.controls.pitch, kWingsuitRope);
         session.releaseRope = session.releaseRope || rope.release;
 
         auto velocity = StepFlight(session.flight, wingsuitTuning, wingsuitBooster, session.controls,
@@ -1179,6 +1188,15 @@ void FinishWingsuitPhysics(void* context, BYTE* input, Velocity* output, const W
                 session.contact.clearance += dt * std::min(0.0f, Dot(velocity, session.contact.normal));
             session.position = Add(session.position, Scale(velocity, dt));
             session.glideVelocity = velocity;
+            if (HorizontalSpeed(velocity) >= wingsuitTuning.stallSpeed * 0.35f)
+            {
+                const float heading = std::atan2(velocity.x, velocity.z);
+                const float delta = std::remainder(heading - session.poseHeading, 360.0f * kRadians);
+                const float maxTurn = wingsuitTuning.turnRate * kRadians * dt;
+                session.poseHeading = std::remainder(session.poseHeading + std::clamp(delta, -maxTurn, maxTurn),
+                                                     360.0f * kRadians);
+                session.facing = {std::sin(session.poseHeading), 0.0f, std::cos(session.poseHeading)};
+            }
             *output = velocity;
             if (loggingEnabled)
             {
@@ -1459,7 +1477,8 @@ void __fastcall UpdateWingsuit(void* controller)
     session.brakeHeld = brake;
     session.controls = controls;
     session.controlledAir = controlledAir;
-    session.facing = facing;
+    if (!session.active && session.deployWindow == 0.0f)
+        session.facing = facing;
     const bool wasDeploying = session.deployWindow > 0.0f;
     session.deployWindow = std::max(0.0f, session.deployWindow - dt);
     const bool deployExpired = wasDeploying && session.deployWindow == 0.0f;
@@ -1508,13 +1527,17 @@ void __fastcall UpdateWingsuit(void* controller)
     {
         session.nextFlightTrace = 0;
         session.glideElapsed = 0.0f;
+        session.flight.bank = 0.0f;
+        const auto entry = session.carry ? BeginGlide(session.entryVelocity, session.facing) : session.glideVelocity;
+        const auto direction = HorizontalSpeed(entry) >= wingsuitTuning.stallSpeed * 0.35f ? entry : session.facing;
+        session.poseHeading = std::atan2(direction.x, direction.z);
     }
     const bool dropPivot = (session.active && brakePressed) || (folded && !chute) ||
                            (session.releaseRope && (!currentWire || session.wire == currentWire));
     released = currentWire && dropPivot;
     session.releaseRope = false;
     const bool active = session.active;
-    const auto glideVelocity = session.carry ? BeginGlide(session.entryVelocity, facing) : session.glideVelocity;
+    const auto glideVelocity = session.carry ? BeginGlide(session.entryVelocity, session.facing) : session.glideVelocity;
     if (!active && wingsuitBooster.enabled && !boost)
     {
         session.flight.charge = std::min(1.0f, session.flight.charge + dt / wingsuitBooster.recharge);
@@ -1965,6 +1988,136 @@ bool __fastcall WingsuitAboveWater(const void* condition, void*, const void* con
     return nextWingAboveWater(condition, context);
 }
 
+struct AirBasis
+{
+    float rows[4][4];
+};
+
+void SetAirBasis(AirBasis& basis, float heading, float pitch, float bank)
+{
+    const float sine = std::sin(heading);
+    const float cosine = std::cos(heading);
+    const float rise = std::sin(pitch);
+    const float flat = std::cos(pitch);
+    const Velocity right{cosine, 0.0f, -sine};
+    const Velocity up{-sine * rise, flat, -cosine * rise};
+    const Velocity forward{sine * flat, rise, cosine * flat};
+    const auto rolledRight = wingsuit::Subtract(wingsuit::Scale(right, std::cos(bank)),
+                                                wingsuit::Scale(up, std::sin(bank)));
+    const auto rolledUp = wingsuit::Add(wingsuit::Scale(up, std::cos(bank)),
+                                       wingsuit::Scale(right, std::sin(bank)));
+    std::memcpy(basis.rows[0], &rolledRight, sizeof(rolledRight));
+    std::memcpy(basis.rows[1], &rolledUp, sizeof(rolledUp));
+    std::memcpy(basis.rows[2], &forward, sizeof(forward));
+}
+
+void __fastcall UpdateWingsuitSkyDive(void* controller, void*, const void* playerRef, void* input)
+{
+    const auto native = reinterpret_cast<CanopyGlide>(image + kSkyDiveUpdateRva);
+    const auto* owner = wingsuitInput.load() && GetCurrentThreadId() == wingsuitControllerThread.load()
+        ? LocalPlayerOwner() : nullptr;
+    const auto* character = owner && playerRef ? ReadField<const BYTE*>(playerRef, 0) : nullptr;
+    if (!owner || character != owner + kCharacterInterfaceOffset)
+    {
+        native(controller, playerRef, input);
+        return;
+    }
+
+    auto* controlled = const_cast<BYTE*>(character);
+    Velocity measured{};
+    reinterpret_cast<ReadVelocity>(image + kReadVelocityRva)(controlled, &measured);
+    native(controller, playerRef, input);
+    if (LocalPlayerOwner() != owner || InParachute(owner) || !WingsuitAirState(MovementState(owner)))
+        return;
+
+    AcquireSRWLockShared(&wingsuitLock);
+    const auto& session = wingsuitSession;
+    const bool active = session.owner == owner && session.active && session.commandReady && !session.suspended;
+    const auto velocity = session.glideVelocity;
+    const auto heading = session.poseHeading;
+    const auto bank = session.flight.bank;
+    ReleaseSRWLockShared(&wingsuitLock);
+    if (!active || !std::isfinite(wingsuit::Speed(velocity)))
+        return;
+
+    auto pose = ReadField<AirBasis>(owner, 0x15C);
+    const float pitch = 0.30f * std::atan2(velocity.y, std::max(1.0f, HorizontalSpeed(velocity)));
+    SetAirBasis(pose, heading, pitch, bank);
+    using SubmitPose = void(__thiscall*)(void*, const AirBasis*, bool);
+    reinterpret_cast<SubmitPose>(image + kSubmitAirPoseRva)(controlled, &pose, true);
+
+    // Keep the native contact result and leave steering velocity to the Havok flight step.
+    if (std::isfinite(wingsuit::Speed(measured)))
+        reinterpret_cast<WriteVelocity>(image + kWriteVelocityRva)(controlled, &measured);
+}
+
+void __fastcall UpdateWingsuitCamera(void* camera, void*, void* frame)
+{
+    const auto next = nextFreefallCamera.load();
+    static thread_local struct Orbit
+    {
+        const void* camera{};
+        ULONGLONG updated{};
+        float heading{};
+        float height{};
+    } orbit;
+    if (!frame || !wingsuitInput.load())
+    {
+        orbit = {};
+        next(camera, frame);
+        return;
+    }
+
+    auto primary = ReadField<AirBasis>(frame, 0);
+    auto secondary = ReadField<AirBasis>(frame, 0x40);
+    const float yawX = primary.rows[2][0];
+    const float yawZ = primary.rows[2][2];
+    const float height = primary.rows[3][1];
+    if (!std::isfinite(yawX) || !std::isfinite(yawZ) || !std::isfinite(height) ||
+        yawX * yawX + yawZ * yawZ < 0.01f)
+    {
+        next(camera, frame);
+        return;
+    }
+
+    const auto now = GetTickCount64();
+    const auto elapsed = now - orbit.updated;
+    if (orbit.camera != camera || elapsed > 250)
+        orbit = {camera, now, std::atan2(yawX, yawZ), height};
+    else
+    {
+        const float weight = 1.0f - std::exp(-static_cast<float>(elapsed) / 95.0f);
+        orbit.height = height + std::clamp((orbit.height - height) * (1.0f - weight), -1.1f, 1.1f);
+        orbit.updated = now;
+    }
+
+    SetAirBasis(primary, orbit.heading, 0.0f, 0.0f);
+    SetAirBasis(secondary, orbit.heading, 0.0f, 0.0f);
+    primary.rows[3][1] = orbit.height;
+    secondary.rows[3][1] += orbit.height - height;
+    auto* frameBytes = static_cast<BYTE*>(frame);
+    std::memcpy(frameBytes, &primary, sizeof(primary));
+    std::memcpy(frameBytes + 0x40, &secondary, sizeof(secondary));
+
+    auto distance = ReadField<Velocity>(frame, 0x88);
+    distance.z *= wingsuitCameraDistance;
+    std::memcpy(frameBytes + 0x88, &distance, sizeof(distance));
+
+    // Keep native look deltas and collision while suspending body-relative recenter and movement springs.
+    constexpr DWORD springFields[]{0x18, 0x1C, 0x2C, 0x3C, 0x40, 0x54, 0x64, 0x74, 0x78};
+    float original[std::size(springFields)];
+    auto* cameraBytes = static_cast<BYTE*>(camera);
+    for (size_t i = 0; i < std::size(springFields); ++i)
+    {
+        original[i] = ReadField<float>(camera, springFields[i]);
+        constexpr float zero = 0.0f;
+        std::memcpy(cameraBytes + springFields[i], &zero, sizeof(zero));
+    }
+    reinterpret_cast<FreefallCamera>(image + kFreefallCameraRva)(camera, frame);
+    for (size_t i = 0; i < std::size(springFields); ++i)
+        std::memcpy(cameraBytes + springFields[i], &original[i], sizeof(original[i]));
+}
+
 void InstallWingsuitPose()
 {
     if (InterlockedExchange(&wingsuitPoseAttempted, 1))
@@ -1986,6 +2139,18 @@ void InstallWingsuitPose()
     const bool water = attach(0xAB74F8, 0x19A1E0, reinterpret_cast<const void*>(&WingsuitAboveWater), nextWingAboveWater);
     Log(ray && fan && water ? "Wingsuit skydive transitions installed.\r\n" :
                              "Wingsuit skydive conditions partially unavailable.\r\n");
+
+    const bool pose = SwapSlot(kSkyDiveUpdateSlotRva, reinterpret_cast<void*>(&UpdateWingsuitSkyDive),
+                               image + kSkyDiveUpdateRva);
+    const auto* camera = ReadField<const void*>(image, kFreefallCameraSlotRva);
+    bool orbit = false;
+    if (camera == image + kFreefallCameraRva || CallbackFromModule(camera, fallingControl))
+    {
+        nextFreefallCamera.store(reinterpret_cast<FreefallCamera>(const_cast<void*>(camera)));
+        orbit = SwapSlot(kFreefallCameraSlotRva, reinterpret_cast<void*>(&UpdateWingsuitCamera), camera);
+    }
+    Log(pose ? "Wingsuit flight pose attached.\r\n" : "Wingsuit flight pose could not attach.\r\n");
+    Log(orbit ? "Wingsuit orbit camera attached.\r\n" : "Wingsuit orbit camera could not attach.\r\n");
 }
 
 void* __fastcall TraceWireDeletion(void* wire, void*, unsigned flags)

@@ -54,6 +54,29 @@ int main()
     passed &= Check(slowTurn.y < 0.0f && std::atan2(slowTurn.x, slowTurn.z) < std::atan2(fastTurn.x, fastTurn.z) * 0.3f,
                     "Low airspeed should reduce steering and lower the nose to recover speed.");
 
+    Flight stationary;
+    const auto stalledTurn = StepFlight(stationary, {}, {}, {0.0f, 1.0f}, {}, facing, {}, dt);
+    passed &= Check(stationary.bank == 0.0f && stalledTurn.x == 0.0f,
+                    "Steering at rest must not rotate or bank the suit.");
+    const auto fromUpdraft = BeginGlide({0.0f, 30.0f, 8.0f}, facing);
+    passed &= Check(fromUpdraft.z == 8.0f && fromUpdraft.y < 1.2f,
+                    "Deploying from a rising chute must not turn its lift into wingsuit thrust.");
+    Flight slowClimb;
+    auto climbing = Velocity{0.0f, 0.0f, 8.0f};
+    for (int frame = 0; frame < 30; ++frame)
+        climbing = StepFlight(slowClimb, {}, {}, {1.0f, 0.0f}, climbing, facing, {}, dt);
+    passed &= Check(climbing.y <= 0.0f, "A slow unpowered glide must not climb on pitch input alone.");
+
+    RopeState chuteLine;
+    RopeState flightLine;
+    const Velocity elevatedAnchor{0.0f, 14.0f, 23.0f};
+    const Velocity approach{0.0f, -3.0f, 18.0f};
+    const auto chutePull = ReelRope(chuteLine, elevatedAnchor, approach, dt);
+    const auto wingPull = ReelRope(flightLine, elevatedAnchor, approach, dt, 0.0f, kWingsuitRope);
+    passed &= Check(wingPull.valid && wingPull.acceleration.z > chutePull.acceleration.z + 8.0f &&
+                    wingPull.acceleration.y > 3.0f,
+                    "A newly taut wingsuit grapple should pull forward and upward at glide speed.");
+
     Flight braking;
     const Controls airBrake{0.0f, 0.0f, true, false};
     auto braked = fromChute;

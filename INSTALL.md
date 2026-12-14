@@ -10,7 +10,7 @@
 With `Logging=1`, the plugin records the native controller callback and the controller and Havok thread IDs.
 
 1. Check **PC Controls > Wingsuit** for the default bindings, **Accept Changes**, and the close button. Load a save and confirm Rico can move. With logging enabled, look for `Character physics attached through the native Havok state callbacks.`
-2. Jump off a ridge and press E. Dive with W, flare with S, turn with A/D, then use Space to open the chute. Press E again from the chute, then repeat while reeling toward a fixed grapple point. The stock Reel In prompt should stay hidden.
+2. Jump off a ridge. Check that **Deploy Wingsuit** shows your binding in the HUD, then tap it. Dive with W, flare with S, and turn with A/D. Press Space to open the chute, then deploy the wingsuit again when the prompt returns. Repeat while reeling toward a fixed point. The prompt should disappear in wingsuit flight and on landing.
 3. Grapple a fixed point while flying. Pull up around a lip to check crest release. On a second pass tap or hold Ctrl to detach and brake. Confirm walking and vehicle controls still use their usual bindings.
 4. Brush a hillside and then approach a solid wall at moderate speed. Check for a slide or recovery without passing through the surface. Check water entry, death, and entering a vehicle.
 5. Set `Enabled=1` under `[WingsuitBooster]` and restart. Hold E from level ground, use Shift until the boost runs out, and release Shift to recharge. Hold Ctrl and Shift together to check the powered climb.

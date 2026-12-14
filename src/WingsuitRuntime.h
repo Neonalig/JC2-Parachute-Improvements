@@ -43,18 +43,36 @@ struct PhysicsObservation
     bool Ready() const { return steps == 2; }
 };
 
+// CCameraMovementFreefall accumulates the two frame deltas in this order.
+struct LookAngles
+{
+    float yaw;
+    float pitch;
+};
+
+struct CameraAxes
+{
+    LookAngles look;
+    float minYaw;
+    float maxYaw;
+    float minPitch;
+    float maxPitch;
+
+    void FreeYaw()
+    {
+        // JC2 only clamps an axis when the upper endpoint exceeds the lower.
+        minYaw = maxYaw = 0.0f;
+    }
+};
+
+static_assert(sizeof(CameraAxes) == 6 * sizeof(float));
+
 struct Orbit
 {
     std::uint64_t updated{};
     float heading{};
     float height{};
-    float pitch{};
-
-    void Turn(float delta)
-    {
-        if (std::isfinite(delta))
-            heading = std::remainder(heading + delta, 360.0f * kRadians);
-    }
+    LookAngles look{};
 };
 
 struct Session

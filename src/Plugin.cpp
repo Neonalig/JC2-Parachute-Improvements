@@ -1154,6 +1154,7 @@ void FinishWingsuitPhysics(void* context, BYTE* input, Velocity* output, const W
     float ropePull = 0.0f;
     float bankDegrees = 0.0f;
     float anchorDistance = 0.0f;
+    Orbit view{};
     if (flightState)
     {
         const bool entering = session.carry;
@@ -1211,6 +1212,7 @@ void FinishWingsuitPhysics(void* context, BYTE* input, Velocity* output, const W
                     ropePull = Speed(rope.acceleration);
                     bankDegrees = session.flight.bank / kRadians;
                     anchorDistance = session.wire ? Speed(Subtract(session.anchor, session.position)) : 0.0f;
+                    view = session.orbit;
                     traceGlide = true;
                 }
             }
@@ -1229,9 +1231,10 @@ void FinishWingsuitPhysics(void* context, BYTE* input, Velocity* output, const W
         char line[220];
         std::snprintf(line, sizeof(line),
                       "Wingsuit glide. Havok %u, measured %.2f, carried %.2f, horizontal %.2f, vertical %.2f, "
-                      "heading %.1f, steer %.2f, bank %.1f, rope pull %.2f, anchor %.1f m.\r\n",
+                      "heading %.1f, steer %.2f, bank %.1f, rope pull %.2f, anchor %.1f m, camera %u, yaw %.1f, pitch %.1f.\r\n",
                       after, nativeSpeed, carrySpeed, HorizontalSpeed(*output), output->y,
-                      std::atan2(output->x, output->z) / kRadians, steer, bankDegrees, ropePull, anchorDistance);
+                      std::atan2(output->x, output->z) / kRadians, steer, bankDegrees, ropePull, anchorDistance,
+                      unsigned(view.updated != 0), view.look.yaw / kRadians, view.look.pitch / kRadians);
         Log(line);
     }
     if (brakeExit)
@@ -2109,6 +2112,7 @@ void __fastcall UpdateWingsuitCamera(void* camera, void*, void* frame)
 
     auto primary = ReadField<AirBasis>(frame, 0);
     auto secondary = ReadField<AirBasis>(frame, 0x40);
+    const auto originalAxes = ReadField<wingsuit::CameraAxes>(camera, 8);
     const float height = primary.rows[3][1];
     const float rightX = primary.rows[0][0];
     const float rightZ = primary.rows[0][2];
@@ -2127,10 +2131,8 @@ void __fastcall UpdateWingsuitCamera(void* camera, void*, void* frame)
     {
         saved.heading = std::atan2(-rightZ, rightX);
         saved.height = height;
-        saved.pitch = ReadField<float>(camera, 8);
-        saved.Turn(ReadField<float>(camera, 0x0C));
+        saved.look = originalAxes.look;
     }
-    saved.Turn(ReadField<float>(frame, 0x84));
     const float elapsed = static_cast<float>(now - saved.updated);
     const float lag = (saved.height - height) * std::exp(-elapsed / 95.0f);
     saved.height = height + std::clamp(lag, -1.1f, 1.1f);
@@ -2151,15 +2153,13 @@ void __fastcall UpdateWingsuitCamera(void* camera, void*, void* frame)
     std::memcpy(frameBytes + 0x88, &distance, sizeof(distance));
 
     // Keep native look deltas and collision while suspending body-relative recenter and movement springs.
-    constexpr DWORD springFields[]{0x18, 0x1C, 0x2C, 0x3C, 0x40, 0x54, 0x64, 0x74, 0x78};
+    constexpr DWORD springFields[]{0x2C, 0x3C, 0x40, 0x54, 0x64, 0x74, 0x78};
     float original[std::size(springFields)];
     auto* cameraBytes = static_cast<BYTE*>(camera);
-    std::memcpy(cameraBytes + 8, &orbit.pitch, sizeof(float));
-    // Horizontal look is already in both world bases. Keep the native relative angle centered.
-    const float lookYaw = ReadField<float>(frame, 0x84);
-    constexpr float centered = 0.0f;
-    std::memcpy(cameraBytes + 0x0C, &centered, sizeof(float));
-    std::memcpy(frameBytes + 0x84, &centered, sizeof(float));
+    auto axes = originalAxes;
+    axes.look = orbit.look;
+    axes.FreeYaw();
+    std::memcpy(cameraBytes + 8, &axes, sizeof(axes));
     for (size_t i = 0; i < std::size(springFields); ++i)
     {
         original[i] = ReadField<float>(camera, springFields[i]);
@@ -2170,11 +2170,12 @@ void __fastcall UpdateWingsuitCamera(void* camera, void*, void* frame)
     for (size_t i = 0; i < std::size(springFields); ++i)
         std::memcpy(cameraBytes + springFields[i], &original[i], sizeof(original[i]));
 
-    std::memcpy(frameBytes + 0x84, &lookYaw, sizeof(float));
-    const float pitch = ReadField<float>(camera, 8);
+    auto restored = originalAxes;
+    restored.look = ReadField<wingsuit::LookAngles>(camera, 8);
+    std::memcpy(cameraBytes + 8, &restored, sizeof(restored));
     AcquireSRWLockExclusive(&wingsuitLock);
-    if (saved.updated == now && std::isfinite(pitch))
-        saved.pitch = pitch;
+    if (saved.updated == now && std::isfinite(restored.look.pitch) && std::isfinite(restored.look.yaw))
+        saved.look = restored.look;
     ReleaseSRWLockExclusive(&wingsuitLock);
 }
 

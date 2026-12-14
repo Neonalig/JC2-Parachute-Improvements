@@ -1,6 +1,7 @@
 #include "WingsuitRuntime.h"
 
 #include <cstdio>
+#include <cstring>
 
 namespace
 {
@@ -163,16 +164,24 @@ int main()
 
     for (float direction : {-1.0f, 1.0f})
     {
-        Orbit orbit;
-        orbit.heading = direction * 175.0f * kRadians;
-        for (int i = 0; i < 900; ++i)
+        CameraAxes axes{{0.0f, 0.0f}, -85.0f, 85.0f, -25.0f, 45.0f};
+        axes.FreeYaw();
+        float fields[6]{};
+        std::memcpy(fields, &axes, sizeof(fields));
+        for (int i = 0; i < 270; ++i)
         {
-            const float before = orbit.heading;
-            orbit.Turn(direction * kRadians);
-            const float delta = std::remainder(orbit.heading - before, 360.0f * kRadians);
-            passed &= Check(std::abs(delta - direction * kRadians) < 0.00001f,
-                            "Free look should cross the yaw boundary continuously in either direction.");
+            fields[0] += direction;
+            fields[1] += direction;
+            for (int axis = 0; axis < 2; ++axis)
+            {
+                const float low = fields[2 + 2 * axis];
+                const float high = fields[3 + 2 * axis];
+                if (high > low)
+                    fields[axis] = std::clamp(fields[axis], low, high);
+            }
         }
+        passed &= Check(fields[0] == direction * 270.0f && fields[1] == (direction < 0.0f ? -25.0f : 45.0f),
+                        "Freefall should allow horizontal look past the stock stop and preserve pitch limits.");
     }
 
     Flight braking;

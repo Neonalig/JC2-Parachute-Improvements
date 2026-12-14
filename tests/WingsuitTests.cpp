@@ -90,6 +90,35 @@ int main()
     for (const int rate : {30, 60, 160})
     {
         const float step = 1.0f / static_cast<float>(rate);
+        float previousHeading = 180.0f;
+        for (const float steer : {-1.0f, 0.0f, 1.0f})
+        {
+            Sling line;
+            Flight flight;
+            Velocity offset{44.23f, -36.30f, 37.70f};
+            Velocity travel{1.1f, 0.12f, 15.22f};
+            bool released = false;
+            for (int frame = 0; frame < 3 * rate; ++frame)
+            {
+                const auto reel = ReelSling(line, offset, travel, step, 1.0f, steer);
+                if (reel.release)
+                {
+                    released = true;
+                    break;
+                }
+                travel = StepFlight(flight, {}, {}, {1.0f, steer}, travel, facing, reel.acceleration, step);
+                offset = Subtract(offset, Scale(travel, step));
+            }
+            const float exitHeading = std::atan2(travel.x, travel.z) / kRadians;
+            std::printf("%d Hz steer %.0f, pull %.2f s, closest %.1f m, turn %.1f deg, exit %.1f m/s.\n",
+                        rate, steer, line.elapsed, line.closest, exitHeading, Speed(travel));
+            passed &= Check(released && line.elapsed > 0.6f && line.closest < 40.0f && Speed(travel) > 20.0f,
+                            "A flare above a distant ground anchor should still reel in and gain speed.");
+            passed &= Check(exitHeading > 0.0f && previousHeading - exitHeading > 8.0f,
+                            "Steering across a taut line should change the exit heading in the requested direction.");
+            previousHeading = exitHeading;
+        }
+
         Flight flareTurn;
         Velocity heading{0.0f, 3.32f, -23.25f};
         float angle = 0.0f;

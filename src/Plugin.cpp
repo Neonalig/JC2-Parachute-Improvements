@@ -1167,7 +1167,7 @@ void FinishWingsuitPhysics(void* context, BYTE* input, Velocity* output, const W
         RopeStep rope{};
         if (session.wire && !session.releaseRope)
             rope = ReelSling(session.rope, Subtract(session.anchor, session.position), incoming, dt,
-                             session.controls.pitch);
+                             session.controls.pitch, session.controls.yaw);
         session.releaseRope = session.releaseRope || rope.release;
 
         auto velocity = StepFlight(session.flight, wingsuitTuning, wingsuitBooster, session.controls,
@@ -1534,6 +1534,7 @@ void __fastcall UpdateWingsuit(void* controller)
     folded = activeBefore && !session.active;
     if (started)
     {
+        session.orbit = {};
         session.nextFlightTrace = 0;
         session.glideElapsed = 0.0f;
         session.flight.bank = 0.0f;
@@ -1544,6 +1545,7 @@ void __fastcall UpdateWingsuit(void* controller)
     }
     const bool dropPivot = (session.active && brakePressed) || (folded && !chute) ||
                            (session.releaseRope && (!currentWire || session.wire == currentWire));
+    const auto releasedLine = session.rope;
     released = currentWire && dropPivot;
     session.releaseRope = false;
     const bool active = session.active;
@@ -1637,8 +1639,14 @@ void __fastcall UpdateWingsuit(void* controller)
         Log("Wingsuit folded.\r\n");
     if (impact)
         Log("Wingsuit recovered from a solid impact.\r\n");
-    if (released)
-        Log("Wingsuit released the fixed grapple.\r\n");
+    if (released && loggingEnabled)
+    {
+        char line[160];
+        std::snprintf(line, sizeof(line), "Wingsuit released grapple (%s) after %.2f s. Start %.1f m, closest %.1f m.\r\n",
+                      brakePressed ? "brake" : folded ? "fold" : "reel", releasedLine.elapsed,
+                      releasedLine.startDistance, releasedLine.closest);
+        Log(line);
+    }
 }
 
 void InstallWingsuitGameplayHooks()
@@ -2086,42 +2094,41 @@ void ApplyWingsuitPose(const BYTE* owner)
 void __fastcall UpdateWingsuitCamera(void* camera, void*, void* frame)
 {
     const auto next = nextFreefallCamera.load();
-    static thread_local struct Orbit
-    {
-        const void* camera{};
-        ULONGLONG updated{};
-        float heading{};
-        float height{};
-    } orbit;
     if (!frame || !wingsuitInput.load())
     {
-        orbit = {};
         next(camera, frame);
         return;
     }
 
     auto primary = ReadField<AirBasis>(frame, 0);
     auto secondary = ReadField<AirBasis>(frame, 0x40);
-    const float yawX = primary.rows[2][0];
-    const float yawZ = primary.rows[2][2];
     const float height = primary.rows[3][1];
-    if (!std::isfinite(yawX) || !std::isfinite(yawZ) || !std::isfinite(height) ||
-        yawX * yawX + yawZ * yawZ < 0.01f)
+    const float rightX = primary.rows[0][0];
+    const float rightZ = primary.rows[0][2];
+    if (!std::isfinite(height) || !std::isfinite(rightX) || !std::isfinite(rightZ) ||
+        rightX * rightX + rightZ * rightZ < 0.01f)
     {
         next(camera, frame);
         return;
     }
 
+    // Keep the same world reference across freefall camera swaps and frame gaps.
     const auto now = GetTickCount64();
-    const auto elapsed = now - orbit.updated;
-    if (orbit.camera != camera || elapsed > 250)
-        orbit = {camera, now, std::atan2(yawX, yawZ), height};
-    else
+    AcquireSRWLockExclusive(&wingsuitLock);
+    auto& saved = wingsuitSession.orbit;
+    if (!saved.updated)
     {
-        const float weight = 1.0f - std::exp(-static_cast<float>(elapsed) / 95.0f);
-        orbit.height = height + std::clamp((orbit.height - height) * (1.0f - weight), -1.1f, 1.1f);
-        orbit.updated = now;
+        saved.heading = std::atan2(-rightZ, rightX);
+        saved.height = height;
+        saved.pitch = ReadField<float>(camera, 8);
+        saved.yaw = ReadField<float>(camera, 0x0C);
     }
+    const float elapsed = static_cast<float>(now - saved.updated);
+    const float lag = (saved.height - height) * std::exp(-elapsed / 95.0f);
+    saved.height = height + std::clamp(lag, -1.1f, 1.1f);
+    saved.updated = now;
+    const auto orbit = saved;
+    ReleaseSRWLockExclusive(&wingsuitLock);
 
     SetAirBasis(primary, orbit.heading, 0.0f, 0.0f);
     SetAirBasis(secondary, orbit.heading, 0.0f, 0.0f);
@@ -2139,6 +2146,8 @@ void __fastcall UpdateWingsuitCamera(void* camera, void*, void* frame)
     constexpr DWORD springFields[]{0x18, 0x1C, 0x2C, 0x3C, 0x40, 0x54, 0x64, 0x74, 0x78};
     float original[std::size(springFields)];
     auto* cameraBytes = static_cast<BYTE*>(camera);
+    std::memcpy(cameraBytes + 8, &orbit.pitch, sizeof(float));
+    std::memcpy(cameraBytes + 0x0C, &orbit.yaw, sizeof(float));
     for (size_t i = 0; i < std::size(springFields); ++i)
     {
         original[i] = ReadField<float>(camera, springFields[i]);
@@ -2148,6 +2157,16 @@ void __fastcall UpdateWingsuitCamera(void* camera, void*, void* frame)
     reinterpret_cast<FreefallCamera>(image + kFreefallCameraRva)(camera, frame);
     for (size_t i = 0; i < std::size(springFields); ++i)
         std::memcpy(cameraBytes + springFields[i], &original[i], sizeof(original[i]));
+
+    const float pitch = ReadField<float>(camera, 8);
+    const float yaw = ReadField<float>(camera, 0x0C);
+    AcquireSRWLockExclusive(&wingsuitLock);
+    if (saved.updated == now && std::isfinite(pitch) && std::isfinite(yaw))
+    {
+        saved.pitch = pitch;
+        saved.yaw = yaw;
+    }
+    ReleaseSRWLockExclusive(&wingsuitLock);
 }
 
 void InstallWingsuitPose()

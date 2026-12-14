@@ -10,9 +10,11 @@ constexpr float kMaxBank = 43.0f * kRadians;
 
 struct Sling
 {
-    float remaining{};
-    bool closing{};
+    float startDistance{};
+    float elapsed{};
+    float closest{};
     bool aligned{};
+    bool above{};
 };
 
 struct Tuning
@@ -64,7 +66,7 @@ inline Velocity ChuteEntry(Velocity velocity, Velocity facing)
 }
 
 // A reel has one stroke. Pass the anchor with the acquired velocity even on a wide miss.
-inline RopeStep ReelSling(Sling& sling, Velocity offset, Velocity velocity, float dt, float pitchInput = 0.0f)
+inline RopeStep ReelSling(Sling& sling, Velocity offset, Velocity velocity, float dt, float pitchInput = 0.0f, float steer = 0.0f)
 {
     constexpr float reelSpeed = 36.0f;
     const float distance = Speed(offset);
@@ -73,27 +75,42 @@ inline RopeStep ReelSling(Sling& sling, Velocity offset, Velocity velocity, floa
 
     const auto axis = Scale(offset, 1.0f / distance);
     const float inward = Dot(axis, velocity);
-    if (sling.remaining == 0.0f)
-        sling.remaining = distance / reelSpeed + 0.35f;
-    sling.remaining -= dt;
+    if (sling.startDistance == 0.0f)
+    {
+        sling.startDistance = distance;
+        sling.closest = distance;
+        sling.above = offset.y > 0.0f;
+    }
+    sling.elapsed += dt;
+    sling.closest = std::min(sling.closest, distance);
     const float horizontal = HorizontalSpeed(velocity);
     const float along = axis.x * velocity.x + axis.z * velocity.z;
     const bool passed = sling.aligned && along <= 0.0f && HorizontalSpeed(axis) > 0.1f;
     sling.aligned = sling.aligned || along > 2.0f;
-    const bool crest = pitchInput > 0.18f && velocity.y > 0.0f && offset.y <= 0.0f;
-    if (sling.remaining <= 0.0f || (sling.closing && (inward <= 0.0f || passed || crest)))
+    const bool approached = sling.closest < sling.startDistance * 0.75f;
+    const bool crest = sling.above && pitchInput > 0.18f && velocity.y > 0.0f &&
+                       offset.y <= 0.0f && HorizontalSpeed(offset) <= 12.0f;
+    const bool movingAway = inward < 0.0f && distance > sling.closest + 0.25f;
+    const bool spent = sling.elapsed >= sling.startDistance / reelSpeed + 0.35f;
+    if (spent || (approached && (movingAway || passed || crest)))
         return {{}, true, true};
-    sling.closing = sling.closing || inward > 2.0f;
 
     // Reduce sideways drift while drawing in. Leave room to steer past the attachment.
     const auto lateral = Subtract(velocity, Scale(axis, inward));
     const float pull = std::clamp((reelSpeed - inward) * 3.0f, 0.0f, 52.0f);
-    auto acceleration = Subtract(Scale(axis, pull), Scale(lateral, 1.2f));
+    const float steering = std::clamp(steer, -1.0f, 1.0f);
+    const float damping = 1.2f - 0.7f * std::abs(steering);
+    auto acceleration = Subtract(Scale(axis, pull), Scale(lateral, damping));
+    // Steer across the line as tension builds, carrying the turn through release.
+    const float side = steering * std::min(12.0f, horizontal) / std::max(1.0f, horizontal);
+    acceleration.x -= side * velocity.z;
+    acceleration.z += side * velocity.x;
     const float alignment = std::clamp(along / std::max(horizontal, 1.0f), 0.0f, 1.0f);
     const float forward = alignment * std::clamp(reelSpeed + 8.0f - horizontal, 0.0f, 10.0f);
     acceleration.x += forward * velocity.x / std::max(horizontal, 1.0f);
     acceleration.z += forward * velocity.z / std::max(horizontal, 1.0f);
-    acceleration.y += alignment * kGravity * std::clamp(1.0f + pitchInput, 0.0f, 2.0f);
+    const float lift = std::clamp(1.0f - HorizontalSpeed(offset) / 30.0f, 0.0f, 1.0f);
+    acceleration.y += alignment * kGravity * lift * std::clamp(1.0f + pitchInput, 0.0f, 2.0f);
     return {Scale(acceleration, std::min(1.0f, 64.0f / std::max(1.0f, Speed(acceleration)))), false, true};
 }
 
@@ -174,7 +191,9 @@ inline Velocity StepFlight(Flight& flight, const Tuning& tuning, const Booster& 
     const float dive = tuning.maxDive * kRadians;
     const float climbReserve = std::clamp((horizontal - tuning.stallSpeed) / (tuning.stallSpeed * 1.15f), 0.0f, 1.0f);
     const float climb = tuning.maxClimb * kRadians * climbReserve;
-    const float input = std::clamp(controls.pitch, -1.0f, 1.0f);
+    // Let a downward reel build speed before a flare lifts the nose over the anchor.
+    const float reelDive = std::clamp(-ropeAcceleration.y / 24.0f, 0.0f, 1.0f);
+    const float input = std::clamp(controls.pitch - flare * reelDive, -1.0f, 1.0f);
     float target = -glide + input * (input >= 0.0f ? climb + glide : dive - glide);
     const float stallPitch = -std::min(dive, std::max(glide, 18.0f * kRadians));
     target = stallPitch + (target - stallPitch) * authority;

@@ -43,8 +43,18 @@ struct PhysicsObservation
     bool Ready() const { return steps == 2; }
 };
 
+struct Orbit
+{
+    std::uint64_t updated{};
+    float heading{};
+    float height{};
+    float pitch{};
+    float yaw{};
+};
+
 struct Session
 {
+    Orbit orbit;
     const void* owner{};
     const void* context{};
     const void* wire{};

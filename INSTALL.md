@@ -1,15 +1,15 @@
 # Install
 
 1. Exit Just Cause 2.
-2. Place `JC2ParachuteMomentumFix.asi` beside `JustCause2.exe` in the Win32 Steam game folder. If you have a tuned parachute INI, add the two Wingsuit sections to your existing file. Keep your current Asset Composition install.
+2. Extract the Wingsuit preview beside `JustCause2.exe` in the Win32 Steam game folder. Install Asset Composition 0.3.0 Preview 3 or newer from its separate ZIP for the Wingsuit Controls page. If you have a tuned parachute INI, add the two Wingsuit sections to your existing file.
 3. Start the game with a Win32 ASI loader that calls `InitializeASI`. If an ASI already loads in this install, keep the existing loader.
 4. For diagnostics, set `Logging=1` under `[Momentum]` before starting the game. Check that `JC2ParachuteMomentumFix.log` reports the mode and that hooks installed. Logging defaults to off.
 
 # Wingsuit Test
 
-Leave the Wingsuit Controls manifest disabled during this test. Use JC2's usual Grapple binding. With `Logging=1`, the plugin records the native controller callback and the controller and Havok thread IDs.
+With `Logging=1`, the plugin records the native controller callback and the controller and Havok thread IDs.
 
-1. Load a save and confirm Rico can move. With logging enabled, look for `Character physics attached on the native player controller thread.`
+1. Check **PC Controls > Wingsuit**, then load a save and confirm Rico can move. With logging enabled, look for `Character physics attached on the native player controller thread.`
 2. Jump off a ridge and press E. Dive with W, flare with S, turn with A/D, then use Space to open the chute. Press E again from the chute. Repeat from a fixed grapple.
 3. Grapple a fixed point while flying. Pull up around a lip to check crest release. On a second pass tap or hold Ctrl to detach and brake. Confirm walking and vehicle controls still use their usual bindings.
 4. Brush a hillside and then approach a solid wall at moderate speed. Check for a slide or recovery without passing through the surface. Check water entry, death, and entering a vehicle.

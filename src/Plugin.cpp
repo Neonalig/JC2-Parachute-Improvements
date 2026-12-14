@@ -53,9 +53,6 @@ constexpr DWORD kReelToStuntStateRva = 0xD96660;
 constexpr DWORD kParachuteToFreefallStateRva = 0xD96DCC;
 constexpr DWORD kAttachWorldAnchorRva = 0x138470;
 constexpr DWORD kDeleteWireRva = 0x16B250;
-constexpr DWORD kParachuteInputRva = 0x1DD210;
-constexpr DWORD kAngleReleaseCallRva = 0x103B48;
-constexpr DWORD kFireCompletionBlockRva = 0x21DF70;
 constexpr DWORD kInputActionRva = 0x584140;
 constexpr DWORD kInputAmountRva = 0x380730;
 constexpr DWORD kInputSettingsSlotRva = 0xD96074;
@@ -92,7 +89,6 @@ using StateToken = const unsigned*(__thiscall*)(const void*, unsigned);
 using AttachWorldAnchor = void(__thiscall*)(void*, const Velocity*, const Velocity*, unsigned,
                                             const void*, const void*, const void*, const void*);
 using DeleteWire = void*(__thiscall*)(void*, unsigned);
-using ParachuteInput = void(__thiscall*)(void*, const BYTE*, void*);
 using InputAction = const BYTE*(__thiscall*)(void*, unsigned);
 using InputAmount = float(__thiscall*)(const void*);
 
@@ -180,6 +176,15 @@ struct ReelHandoff
 SRWLOCK physicsTraceLock = SRWLOCK_INIT;
 PhysicsTrace physicsTrace{};
 const BYTE* image;
+std::uintptr_t detachEntry;
+std::uintptr_t readVelocityEntry;
+std::uintptr_t writeVelocityEntry;
+std::uintptr_t readTimestepEntry;
+std::uintptr_t inputActionEntry;
+std::uintptr_t readAnchorEntry;
+std::uintptr_t copyVectorEntry;
+std::uintptr_t normalizeVelocityEntry;
+std::uintptr_t releaseWireEntry;
 HANDLE logFile = INVALID_HANDLE_VALUE;
 volatile LONG initialized;
 Mode mode = Mode::GlideCarry;
@@ -193,7 +198,6 @@ thread_local Handoff handoff{};
 thread_local float glideTimestep;
 thread_local GlideRopeStep ropeStep{};
 thread_local const BYTE* glideInputCharacter;
-thread_local const BYTE* parachuteInputOwner;
 thread_local const TrackedRope* replayingAnchor;
 SRWLOCK ropeLock = SRWLOCK_INIT;
 TrackedRope trackedRope{};
@@ -215,7 +219,7 @@ std::atomic<const void*> wingsuitObservedContext{};
 std::atomic<DWORD> wingsuitControllerThread{};
 std::uint64_t wingsuitEpoch{};
 LONG wingsuitGameplayHooksAttempted;
-LONG releaseGuardsAttempted;
+std::atomic<bool> wireReleaseGuardsActive{};
 LONG wingsuitPoseAttempted;
 using CheckCondition = bool(__thiscall*)(const void*, const void*);
 CheckCondition nextWingRayFan;
@@ -508,19 +512,19 @@ void __fastcall TraceCharacterState(void* context, void*, BYTE* input, Velocity*
 bool __fastcall CaptureBeforeDetach(void* owner, void*, int reason)
 {
     if (!loggingEnabled && (mode == Mode::Native || mode == Mode::GlideCarry))
-        return reinterpret_cast<Detach>(image + kDetachRva)(owner, reason);
+        return reinterpret_cast<Detach>(detachEntry)(owner, reason);
 
     auto* character = static_cast<BYTE*>(owner) + kCharacterInterfaceOffset;
     handoff = {};
     handoff.character = character;
-    reinterpret_cast<ReadVelocity>(image + kReadVelocityRva)(character, &handoff.beforeDetach);
+    reinterpret_cast<ReadVelocity>(readVelocityEntry)(character, &handoff.beforeDetach);
     handoff.pendingSample = true;
-    return reinterpret_cast<Detach>(image + kDetachRva)(owner, reason);
+    return reinterpret_cast<Detach>(detachEntry)(owner, reason);
 }
 
 Velocity* __fastcall ReadLaunchVelocity(void* character, void*, Velocity* velocity)
 {
-    auto* result = reinterpret_cast<ReadVelocity>(image + kReadVelocityRva)(character, velocity);
+    auto* result = reinterpret_cast<ReadVelocity>(readVelocityEntry)(character, velocity);
     if (handoff.character == character && handoff.pendingSample)
     {
         handoff.pendingSample = false;
@@ -545,7 +549,7 @@ Velocity* __fastcall ReadLaunchVelocity(void* character, void*, Velocity* veloci
 
 void __fastcall SubmitLaunchVelocity(void* character, void*, const Velocity* velocity)
 {
-    reinterpret_cast<WriteVelocity>(image + kWriteVelocityRva)(character, velocity);
+    reinterpret_cast<WriteVelocity>(writeVelocityEntry)(character, velocity);
     if (!loggingEnabled && mode != Mode::Threshold && mode != Mode::GlideCarry)
         return;
 
@@ -574,7 +578,7 @@ void __fastcall SubmitLaunchVelocity(void* character, void*, const Velocity* vel
 
 float __fastcall CaptureGlideTimestep(void* clock, void*, bool unscaled)
 {
-    const float timestep = reinterpret_cast<ReadTimestep>(image + kReadTimestepRva)(clock, unscaled);
+    const float timestep = reinterpret_cast<ReadTimestep>(readTimestepEntry)(clock, unscaled);
     if (ropeEnabled)
     {
         ropeStep = {};
@@ -589,7 +593,7 @@ void InstallReelGuard(const BYTE* character);
 
 Velocity* __fastcall ReadFirstGlideVelocity(void* character, void*, Velocity* velocity)
 {
-    auto* result = reinterpret_cast<ReadVelocity>(image + kReadVelocityRva)(character, velocity);
+    auto* result = reinterpret_cast<ReadVelocity>(readVelocityEntry)(character, velocity);
     if (ropeEnabled)
     {
         ropeStep.character = static_cast<const BYTE*>(character);
@@ -634,7 +638,7 @@ Velocity* __fastcall ReadIntegratedVelocity(Velocity* direction)
 {
     if (handoff.traceSample)
         handoff.traceIntegrated = HorizontalSpeed(*direction);
-    return reinterpret_cast<NormalizeVelocity>(image + kNormalizeVelocityRva)(direction);
+    return reinterpret_cast<NormalizeVelocity>(normalizeVelocityEntry)(direction);
 }
 
 const BYTE* LocalPlayerOwner()
@@ -695,7 +699,7 @@ bool Pressed(const BYTE* action)
 
 const BYTE* __fastcall ReadRopePitch(void* input, void*, unsigned action)
 {
-    const auto read = reinterpret_cast<InputAction>(image + kInputActionRva);
+    const auto read = reinterpret_cast<InputAction>(inputActionEntry);
     const auto amount = reinterpret_cast<InputAmount>(image + kInputAmountRva);
     const auto* forward = read(input, action);
     if (action != kMoveForwardAction || !forward)
@@ -714,7 +718,7 @@ const BYTE* __fastcall ReadRopePitch(void* input, void*, unsigned action)
 
 const BYTE* __fastcall ReadChuteCommand(void* input, void*, unsigned action)
 {
-    const auto read = reinterpret_cast<InputAction>(image + kInputActionRva);
+    const auto read = reinterpret_cast<InputAction>(inputActionEntry);
     const auto* chute = read(input, action);
     if (Pressed(chute) || !glideInputCharacter)
         return chute;
@@ -746,7 +750,7 @@ bool InNativeReel(unsigned state)
 
 bool __fastcall MarkManualCut(const BYTE* owner, void*, int reason)
 {
-    const auto detach = reinterpret_cast<Detach>(image + kDetachRva);
+    const auto detach = reinterpret_cast<Detach>(detachEntry);
     if (owner != LocalPlayerOwner() || !InParachute(owner))
         return detach(const_cast<BYTE*>(owner), reason);
 
@@ -757,26 +761,14 @@ bool __fastcall MarkManualCut(const BYTE* owner, void*, int reason)
     return detach(const_cast<BYTE*>(owner), reason);
 }
 
-void __fastcall ReadParachuteInput(void* binding, void*, const BYTE* owner, void* input)
-{
-    struct RestoreInputOwner
-    {
-        const BYTE* previous;
-        ~RestoreInputOwner() { parachuteInputOwner = previous; }
-    } restore{parachuteInputOwner};
-    parachuteInputOwner = owner;
-    reinterpret_cast<ParachuteInput>(image + kParachuteInputRva)(binding, owner, input);
-}
-
 void __fastcall KeepRopeOutsideAimCone(void* device)
 {
-    const auto* owner = parachuteInputOwner || wingsuitInput.load() ? LocalPlayerOwner() : nullptr;
-    const bool keep = owner && ((ropeEnabled && parachuteInputOwner == owner && InParachute(owner)) ||
-                                ActiveWingsuit(owner));
+    const auto* owner = FindLocalPlayer().owner;
+    const bool keep = owner && ((ropeEnabled && InParachute(owner)) || ActiveWingsuit(owner));
     const auto* wire = keep ? FixedPlayerWire(device, owner) : nullptr;
     if (!wire)
     {
-        reinterpret_cast<ReleaseWire>(image + kReleaseWireRva)(device);
+        reinterpret_cast<ReleaseWire>(releaseWireEntry)(device);
         return;
     }
 
@@ -816,7 +808,7 @@ void __fastcall KeepWireOnFireCompletion(void* device)
         }
     }
 
-    reinterpret_cast<ReleaseWire>(image + kReleaseWireRva)(device);
+    reinterpret_cast<ReleaseWire>(releaseWireEntry)(device);
 }
 
 bool InstallReleaseGuard(DWORD rva, size_t callOffset, LONG64 expected, std::uintptr_t target)
@@ -870,7 +862,7 @@ const BYTE* ReattachForNativeReel(const TrackedRope& rope)
         return nullptr;
 
     if (current)
-        reinterpret_cast<ReleaseWire>(image + kReleaseWireRva)(rope.device);
+        reinterpret_cast<ReleaseWire>(releaseWireEntry)(rope.device);
     const auto* actions = LocalPlayerOwner() == rope.owner ? ReadField<const void*>(rope.owner, 0x484) : nullptr;
     if (!actions ||
         ReadField<const void*>(actions, 0xD0) != rope.device || ReadField<const void*>(rope.device, 0x128))
@@ -929,7 +921,7 @@ float FocusedSimulationStep()
     if (!clock)
         return 0.0f;
 
-    const float dt = reinterpret_cast<ReadTimestep>(image + kReadTimestepRva)(clock + 4, false);
+    const float dt = reinterpret_cast<ReadTimestep>(readTimestepEntry)(clock + 4, false);
     return dt > 0.0f && dt <= 0.25f ? dt : 0.0f;
 }
 
@@ -975,7 +967,7 @@ unsigned WingPhase(const BYTE* action)
 
 bool WingKeyDown(void* input, unsigned action, int defaultKey)
 {
-    const auto read = reinterpret_cast<InputAction>(image + kInputActionRva);
+    const auto read = reinterpret_cast<InputAction>(inputActionEntry);
     const auto phase = WingPhase(read(input, action));
     const auto* devices = ReadField<const void*>(image, kInputSettingsSlotRva);
     const auto begin = ReadField<std::uintptr_t>(devices, 0x16C);
@@ -1240,7 +1232,7 @@ void __fastcall UpdateWingsuit(void* controller)
         return;
     }
 
-    const auto read = reinterpret_cast<InputAction>(image + kInputActionRva);
+    const auto read = reinterpret_cast<InputAction>(inputActionEntry);
     const auto amount = reinterpret_cast<InputAmount>(image + kInputAmountRva);
     const auto axis = [=](unsigned positive, unsigned negative) {
         const auto* pos = read(input, positive);
@@ -1268,7 +1260,7 @@ void __fastcall UpdateWingsuit(void* controller)
     const float heading = HorizontalSpeed(facing);
     facing = heading > 0.1f && heading < 2.0f ? Scale(facing, 1.0f / heading) : Velocity{0, 0, 1};
     Velocity velocity{};
-    reinterpret_cast<ReadVelocity>(image + kReadVelocityRva)(const_cast<BYTE*>(character), &velocity);
+    reinterpret_cast<ReadVelocity>(readVelocityEntry)(const_cast<BYTE*>(character), &velocity);
 
     bool cut = false;
     bool released = false;
@@ -1354,9 +1346,9 @@ void __fastcall UpdateWingsuit(void* controller)
             canopyAnchor.startedAt = GetTickCount64();
             canopyAnchor.normal = ReadField<Velocity>(endpoint, 0x30);
             canopyAnchor.surface = ReadField<unsigned>(endpoint, 0x40);
-            reinterpret_cast<ReadAnchor>(image + kReadAnchorRva)(device, &canopyAnchor.anchor);
+            reinterpret_cast<ReadAnchor>(readAnchorEntry)(device, &canopyAnchor.anchor);
         }
-        if (!reinterpret_cast<Detach>(image + kDetachRva)(const_cast<BYTE*>(owner), 0))
+        if (!reinterpret_cast<Detach>(detachEntry)(const_cast<BYTE*>(owner), 0))
             canopyAnchor = {};
     }
     if (started && canopyAnchor.wire && !fixedWire && !ReadField<const void*>(device, 0x128))
@@ -1364,12 +1356,12 @@ void __fastcall UpdateWingsuit(void* controller)
     if (started || folded || chute)
         canopyAnchor = {};
     if (released && FixedPlayerWire(device, owner) == fixedWire)
-        reinterpret_cast<ReleaseWire>(image + kReleaseWireRva)(device);
+        reinterpret_cast<ReleaseWire>(releaseWireEntry)(device);
 
     const auto* wire = active && !released && device ? FixedPlayerWire(device, owner) : nullptr;
     Velocity anchor{};
     if (wire)
-        reinterpret_cast<ReadAnchor>(image + kReadAnchorRva)(device, &anchor);
+        reinterpret_cast<ReadAnchor>(readAnchorEntry)(device, &anchor);
     const auto contact = active && !canopy ? ProbeWingsuit(owner, position, velocity) : Contact{};
 
     AcquireSRWLockExclusive(&wingsuitLock);
@@ -1485,7 +1477,7 @@ void __fastcall TryNativeReel(void* controller)
     const bool wireCleared = sameDevice && !currentWire;
     Velocity anchor{};
     if (sameWire)
-        reinterpret_cast<ReadAnchor>(image + kReadAnchorRva)(device, &anchor);
+        reinterpret_cast<ReadAnchor>(readAnchorEntry)(device, &anchor);
     const bool sameAnchor = sameWire && SamePoint(anchor, pending.rope.anchor);
     const bool expired = pending.secondsLeft <= 0.0f;
     const unsigned state = MovementState(owner);
@@ -1563,13 +1555,13 @@ void __fastcall TryNativeReel(void* controller)
     }
 
     if (FixedPlayerWire(device, owner) == pending.rope.wire && !InNativeReel(MovementState(owner)))
-        reinterpret_cast<ReleaseWire>(image + kReleaseWireRva)(device);
+        reinterpret_cast<ReleaseWire>(releaseWireEntry)(device);
     Log("Parachute reel handoff ended without entering a stock reel state.\r\n");
 }
 
 Velocity* __fastcall CaptureRopeAnchor(void* device, void*, Velocity* anchor)
 {
-    auto* result = reinterpret_cast<ReadAnchor>(image + kReadAnchorRva)(device, anchor);
+    auto* result = reinterpret_cast<ReadAnchor>(readAnchorEntry)(device, anchor);
     if (!ropeStep.character)
         return result;
 
@@ -1608,7 +1600,7 @@ Velocity* __fastcall CaptureRopeAnchor(void* device, void*, Velocity* anchor)
 
 Velocity* __fastcall ApplyRopeForce(Velocity* destination, void*, Velocity* temporary, const Velocity* source)
 {
-    const auto copy = reinterpret_cast<CopyVector>(image + kCopyVectorRva);
+    const auto copy = reinterpret_cast<CopyVector>(copyVectorEntry);
     if (!ropeStep.wire)
         return copy(destination, temporary, source);
 
@@ -1630,7 +1622,7 @@ Velocity* __fastcall ApplyRopeForce(Velocity* destination, void*, Velocity* temp
 
 Velocity* __fastcall KeepRopeVelocity(Velocity* destination, void*, Velocity* temporary, const Velocity* limited)
 {
-    const auto copy = reinterpret_cast<CopyVector>(image + kCopyVectorRva);
+    const auto copy = reinterpret_cast<CopyVector>(copyVectorEntry);
     // The stock grapple clamps the whole integrated velocity, including the swing's tangent.
     return copy(destination, temporary, ropeStep.applied ? destination : limited);
 }
@@ -1891,17 +1883,8 @@ void InstallReelGuard(const BYTE* character)
 
 void InstallWireReleaseGuards()
 {
-    if (InterlockedExchange(&releaseGuardsAttempted, 1))
-        return;
-    const bool angleGuard = InstallReleaseGuard(kAngleReleaseCallRva, 0, 0xC25D5E0024C963E8LL,
-                                                 reinterpret_cast<std::uintptr_t>(&KeepRopeOutsideAimCone));
-    Log(angleGuard ? "Parachute rope aim-cone guard installed on the player glide update.\r\n"
-                   : "Parachute rope could not install the aim-cone guard.\r\n");
-    const bool completionGuard = InstallReleaseGuard(kFireCompletionBlockRva, 2,
-                                                      static_cast<LONG64>(0x8B00132539E8CB8BULL),
-                                                      reinterpret_cast<std::uintptr_t>(&KeepWireOnFireCompletion));
-    Log(completionGuard ? "Parachute rope shot-completion guard installed on the player glide update.\r\n"
-                        : "Parachute rope could not install the shot-completion guard.\r\n");
+    if (!wireReleaseGuardsActive.exchange(true))
+        Log("Enabled the live grapple release guards.\r\n");
 }
 
 void __fastcall DeferCloseRangeRelease(void* device)
@@ -1927,7 +1910,7 @@ void __fastcall DeferCloseRangeRelease(void* device)
             return;
     }
 
-    reinterpret_cast<ReleaseWire>(image + kReleaseWireRva)(device);
+    reinterpret_cast<ReleaseWire>(releaseWireEntry)(device);
 }
 
 void CheckInactiveRope(const GlideRopeStep& step)
@@ -2003,7 +1986,7 @@ void FinishRopeStep(void* character, const Velocity& command)
         return;
     }
 
-    reinterpret_cast<ReleaseWire>(image + kReleaseWireRva)(step.device);
+    reinterpret_cast<ReleaseWire>(releaseWireEntry)(step.device);
     AcquireSRWLockExclusive(&ropeLock);
     if (trackedRope.wire == step.wire && trackedRope.canopy == step.canopy)
         trackedRope = {};
@@ -2054,7 +2037,7 @@ void __fastcall SubmitGlideVelocity(void* character, void*, const Velocity* velo
         LimitFreeGlide(character, balanced);
         velocity = &balanced;
     }
-    reinterpret_cast<WriteVelocity>(image + kWriteVelocityRva)(character, velocity);
+    reinterpret_cast<WriteVelocity>(writeVelocityEntry)(character, velocity);
     if (ropeEnabled)
         FinishRopeStep(character, *velocity);
     if (handoff.character != character || (!handoff.traceActive && mode != Mode::GlideCarry))
@@ -2088,62 +2071,263 @@ void __fastcall SubmitGlideVelocity(void* character, void*, const Velocity* velo
     handoff.previousOutput = output;
 }
 
-struct CallPatch
+DWORD CallerRva(const void* address)
 {
-    DWORD startRva;
-    size_t callOffset;
-    BYTE expected[22];
-    std::uintptr_t replacement;
-    bool ropeOnly = false;
+    return static_cast<DWORD>(reinterpret_cast<std::uintptr_t>(address) - reinterpret_cast<std::uintptr_t>(image));
+}
+
+bool __fastcall DetachForTraversal(void* owner, void*, int reason)
+{
+    switch (CallerRva(_ReturnAddress()))
+    {
+    case 0x181A5D:
+        return CaptureBeforeDetach(owner, nullptr, reason);
+    case 0x1AB561:
+        if (ropeEnabled)
+            return MarkManualCut(static_cast<const BYTE*>(owner), nullptr, reason);
+    }
+    return reinterpret_cast<Detach>(detachEntry)(owner, reason);
+}
+
+Velocity* __fastcall ReadTraversalVelocity(void* character, void*, Velocity* velocity)
+{
+    switch (CallerRva(_ReturnAddress()))
+    {
+    case 0x181B65:
+        return ReadLaunchVelocity(character, nullptr, velocity);
+    case 0x1A9A36:
+        return ReadFirstGlideVelocity(character, nullptr, velocity);
+    }
+    return reinterpret_cast<ReadVelocity>(readVelocityEntry)(character, velocity);
+}
+
+void __fastcall WriteTraversalVelocity(void* character, void*, const Velocity* velocity)
+{
+    switch (CallerRva(_ReturnAddress()))
+    {
+    case 0x181CC9:
+        SubmitLaunchVelocity(character, nullptr, velocity);
+        return;
+    case 0x1AB45A:
+        SubmitGlideVelocity(character, nullptr, velocity);
+        return;
+    }
+    reinterpret_cast<WriteVelocity>(writeVelocityEntry)(character, velocity);
+}
+
+float __fastcall ReadTraversalTimestep(void* clock, void*, bool unscaled)
+{
+    if (CallerRva(_ReturnAddress()) == 0x1A9988)
+        return CaptureGlideTimestep(clock, nullptr, unscaled);
+    return reinterpret_cast<ReadTimestep>(readTimestepEntry)(clock, unscaled);
+}
+
+const BYTE* __fastcall ReadTraversalInput(void* input, void*, unsigned action)
+{
+    if (ropeEnabled)
+    {
+        switch (CallerRva(_ReturnAddress()))
+        {
+        case 0x1A9C2A:
+            return ReadRopePitch(input, nullptr, action);
+        case 0x1AB54F:
+            return ReadChuteCommand(input, nullptr, action);
+        }
+    }
+    return reinterpret_cast<InputAction>(inputActionEntry)(input, action);
+}
+
+Velocity* __fastcall ReadTraversalAnchor(void* device, void*, Velocity* anchor)
+{
+    if (CallerRva(_ReturnAddress()) == 0x1AA5DB)
+        return CaptureRopeAnchor(device, nullptr, anchor);
+    return reinterpret_cast<ReadAnchor>(readAnchorEntry)(device, anchor);
+}
+
+Velocity* __fastcall CopyTraversalVector(Velocity* destination, void*, Velocity* temporary, const Velocity* source)
+{
+    switch (CallerRva(_ReturnAddress()))
+    {
+    case 0x1AA6E6:
+        return ApplyRopeForce(destination, nullptr, temporary, source);
+    case 0x1AAB02:
+        return KeepRopeVelocity(destination, nullptr, temporary, source);
+    }
+    return reinterpret_cast<CopyVector>(copyVectorEntry)(destination, temporary, source);
+}
+
+Velocity* __fastcall NormalizeTraversalVelocity(Velocity* direction)
+{
+    if (CallerRva(_ReturnAddress()) == 0x1AAA46)
+        return ReadIntegratedVelocity(direction);
+    return reinterpret_cast<NormalizeVelocity>(normalizeVelocityEntry)(direction);
+}
+
+void __fastcall ReleaseTraversalWire(void* device)
+{
+    switch (CallerRva(_ReturnAddress()))
+    {
+    case 0x1C30CA:
+        DeferCloseRangeRelease(device);
+        return;
+    case 0x103B4D:
+        if (wireReleaseGuardsActive)
+        {
+            KeepRopeOutsideAimCone(device);
+            return;
+        }
+        break;
+    case 0x21DF77:
+        if (wireReleaseGuardsActive)
+        {
+            KeepWireOnFireCompletion(device);
+            return;
+        }
+        break;
+    }
+    reinterpret_cast<ReleaseWire>(releaseWireEntry)(device);
+}
+
+struct TraversalHook
+{
+    DWORD rva;
+    BYTE expected[9];
+    size_t prologue;
+    std::uintptr_t redirect;
+    std::uintptr_t& original;
+    bool enabled;
 };
 
-const CallPatch patches[] = {
-    {0x181A54, 4, {0x6A, 0x00, 0x8B, 0xCE, 0xE8, 0x13, 0x8C, 0x1B, 0x00, 0x8B, 0xCE,
-                   0xE8, 0x1C, 0xDF, 0x04, 0x00, 0x8B, 0x80, 0xCC, 0x00, 0x00, 0x00},
-     reinterpret_cast<std::uintptr_t>(&CaptureBeforeDetach)},
-    {0x181B51, 15, {0x8D, 0x4D, 0xE4, 0x51, 0x8D, 0x8E, 0xF0, 0x00, 0x00, 0x00, 0xF3,
-                    0x0F, 0x11, 0x40, 0x28, 0xE8, 0x6B, 0xF0, 0x31, 0x00, 0xF3, 0x0F},
-     reinterpret_cast<std::uintptr_t>(&ReadLaunchVelocity)},
-    {0x181CB6, 14, {0xF3, 0x0F, 0x11, 0x08, 0xF3, 0x0F, 0x11, 0x40, 0x04, 0xF3, 0x0F,
-                    0x11, 0x50, 0x08, 0xE8, 0xD7, 0x62, 0x2E, 0x00, 0xC7, 0x86, 0x74},
-     reinterpret_cast<std::uintptr_t>(&SubmitLaunchVelocity)},
-    {0x1A9978, 11, {0x6A, 0x00, 0x83, 0xC1, 0x04, 0x89, 0x85, 0x2C, 0xFE, 0xFF, 0xFF,
-                    0xE8, 0x08, 0x9D, 0xF2, 0xFF, 0xD9, 0x9D, 0xBC, 0xFE, 0xFF, 0xFF},
-     reinterpret_cast<std::uintptr_t>(&CaptureGlideTimestep)},
-    {0x1A9A24, 13, {0x8D, 0x95, 0x88, 0xFE, 0xFF, 0xFF, 0x8D, 0x8F, 0xF0, 0x00, 0x00,
-                    0x00, 0x52, 0xE8, 0x9A, 0x71, 0x2F, 0x00, 0x0F, 0x57, 0xC0, 0x8B},
-     reinterpret_cast<std::uintptr_t>(&ReadFirstGlideVelocity)},
-    {0x1A9C21, 4, {0x6A, 0x1E, 0x8B, 0xCB, 0xE8, 0x16, 0xA5, 0x3D, 0x00, 0x8B, 0xC8,
-                   0xE8, 0xFF, 0x6A, 0x1D, 0x00, 0xD9, 0x9D, 0x60, 0xFE, 0xFF, 0xFF},
-     reinterpret_cast<std::uintptr_t>(&ReadRopePitch), true},
-    {0x1AA5CD, 9, {0x8D, 0x95, 0xD4, 0xFE, 0xFF, 0xFF, 0x52, 0x8B, 0xCB, 0xE8, 0x25,
-                   0xDA, 0x0C, 0x00, 0xF3, 0x0F, 0x10, 0x85, 0x60, 0xFD, 0xFF, 0xFF},
-     reinterpret_cast<std::uintptr_t>(&CaptureRopeAnchor), true},
-    {0x1AA6D1, 16, {0xF3, 0x0F, 0x11, 0x8D, 0xF4, 0xFE, 0xFF, 0xFF, 0xF3, 0x0F, 0x11,
-                    0x95, 0xF8, 0xFE, 0xFF, 0xFF, 0xE8, 0x9A, 0x50, 0xE7, 0xFF, 0xF6},
-     reinterpret_cast<std::uintptr_t>(&ApplyRopeForce), true},
-    {0x1AAA33, 14, {0x66, 0x0F, 0xD6, 0x85, 0xD4, 0xFE, 0xFF, 0xFF, 0x89, 0x85, 0xDC,
-                    0xFE, 0xFF, 0xFF, 0xE8, 0x9A, 0xD4, 0xEB, 0xFF, 0x85, 0xDB, 0x0F},
-     reinterpret_cast<std::uintptr_t>(&ReadIntegratedVelocity)},
-    {0x1AAAED, 16, {0xF3, 0x0F, 0x11, 0x95, 0xF4, 0xFE, 0xFF, 0xFF, 0xF3, 0x0F, 0x11,
-                    0x85, 0xF8, 0xFE, 0xFF, 0xFF, 0xE8, 0x7E, 0x4C, 0xE7, 0xFF, 0xF3},
-     reinterpret_cast<std::uintptr_t>(&KeepRopeVelocity), true},
-    {0x1AB446, 15, {0x8D, 0x85, 0xA0, 0xFE, 0xFF, 0xFF, 0x8D, 0x9F, 0xF0, 0x00, 0x00,
-                    0x00, 0x50, 0x8B, 0xCB, 0xE8, 0x46, 0xCB, 0x2B, 0x00, 0x8B, 0xB5},
-     reinterpret_cast<std::uintptr_t>(&SubmitGlideVelocity)},
-    {0x1AB540, 10, {0x8B, 0xB5, 0x2C, 0xFE, 0xFF, 0xFF, 0x6A, 0x47, 0x8B, 0xCE, 0xE8,
-                    0xF1, 0x8B, 0x3D, 0x00, 0x8A, 0x40, 0x03, 0x24, 0x07, 0x3C, 0x02},
-     reinterpret_cast<std::uintptr_t>(&ReadChuteCommand), true},
-    {0x1AB552, 10, {0x24, 0x07, 0x3C, 0x02, 0x75, 0x17, 0x6A, 0x00, 0x8B, 0xCF, 0xE8,
-                    0x0F, 0xF1, 0x18, 0x00, 0x8B, 0x13, 0x8B, 0x42, 0x74, 0x68, 0xD0},
-     reinterpret_cast<std::uintptr_t>(&MarkManualCut), true},
-    {0x1AB61A, 14, {0x56, 0x8B, 0xB5, 0xAC, 0xFE, 0xFF, 0xFF, 0x57, 0x8D, 0x8E, 0x24,
-                    0x01, 0x00, 0x00, 0xE8, 0xE3, 0x1B, 0x03, 0x00, 0x8B, 0xCF, 0xE8},
-     reinterpret_cast<std::uintptr_t>(&ReadParachuteInput), true},
-    {0x1C30BD, 8, {0xDF, 0xF1, 0xDD, 0xD8, 0x76, 0x98, 0x8B, 0xCB, 0xE8, 0xE6, 0xD3,
-                   0x18, 0x00, 0x8D, 0x4D, 0xF8, 0xE8, 0xDE, 0x2A, 0xF9, 0xFF, 0x5F},
-     reinterpret_cast<std::uintptr_t>(&DeferCloseRangeRelease), true},
-};
+void EncodeJump(BYTE* bytes, std::uintptr_t from, std::uintptr_t to)
+{
+    const auto displacement = static_cast<std::uint32_t>(to - (from + 5));
+    bytes[0] = 0xE9;
+    std::memcpy(bytes + 1, &displacement, sizeof(displacement));
+}
+
+bool InstallTraversalHooks()
+{
+    const TraversalHook hooks[]{
+        {kDetachRva, {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x53, 0x32}, 6,
+            reinterpret_cast<std::uintptr_t>(&DetachForTraversal), detachEntry, true},
+        {kReadVelocityRva, {0x55, 0x8B, 0xEC, 0x8B, 0x89, 0x40, 0x01, 0x00, 0x00}, 9,
+            reinterpret_cast<std::uintptr_t>(&ReadTraversalVelocity), readVelocityEntry, true},
+        {kWriteVelocityRva, {0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x4C, 0x8B, 0x45}, 6,
+            reinterpret_cast<std::uintptr_t>(&WriteTraversalVelocity), writeVelocityEntry, true},
+        {kReadTimestepRva, {0x55, 0x8B, 0xEC, 0x80, 0x7D, 0x08, 0x00, 0x75}, 7,
+            reinterpret_cast<std::uintptr_t>(&ReadTraversalTimestep), readTimestepEntry, true},
+        {kInputActionRva, {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x6A, 0xFF}, 6,
+            reinterpret_cast<std::uintptr_t>(&ReadTraversalInput), inputActionEntry, ropeEnabled},
+        {kReadAnchorRva, {0x55, 0x8B, 0xEC, 0x0F, 0x57, 0xC0, 0x57, 0x8B}, 6,
+            reinterpret_cast<std::uintptr_t>(&ReadTraversalAnchor), readAnchorEntry, ropeEnabled},
+        {kCopyVectorRva, {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x0C, 0xD9, 0x00}, 6,
+            reinterpret_cast<std::uintptr_t>(&CopyTraversalVector), copyVectorEntry, ropeEnabled},
+        {kNormalizeVelocityRva, {0x8B, 0xC1, 0xF3, 0x0F, 0x10, 0x50, 0x04, 0xF3}, 7,
+            reinterpret_cast<std::uintptr_t>(&NormalizeTraversalVelocity), normalizeVelocityEntry, loggingEnabled},
+        {kReleaseWireRva, {0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x18, 0x56, 0x8B}, 6,
+            reinterpret_cast<std::uintptr_t>(&ReleaseTraversalWire), releaseWireEntry, ropeEnabled || wingsuitRequested},
+    };
+
+    constexpr size_t stride = 16;
+    constexpr size_t size = std::size(hooks) * stride;
+    for (const auto& hook : hooks)
+    {
+        hook.original = reinterpret_cast<std::uintptr_t>(image + hook.rva);
+        if (hook.enabled && (hook.rva % alignof(LONG64) ||
+            std::memcmp(image + hook.rva, hook.expected, (std::max)(hook.prologue, sizeof(LONG64))) != 0))
+        {
+            char line[120];
+            std::snprintf(line, sizeof(line), "Traversal entry 0x%08lX did not match the stock executable.\r\n", hook.rva);
+            Log(line);
+            return false;
+        }
+    }
+
+    auto* trampolines = static_cast<BYTE*>(VirtualAlloc(nullptr, size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+    if (!trampolines)
+        return false;
+    for (size_t i = 0; i < std::size(hooks); ++i)
+    {
+        const auto& hook = hooks[i];
+        auto* stub = trampolines + i * stride;
+        std::memcpy(stub, hook.expected, hook.prologue);
+        auto* jump = stub + hook.prologue;
+        EncodeJump(jump, reinterpret_cast<std::uintptr_t>(jump), hook.original + hook.prologue);
+    }
+
+    DWORD ignored;
+    if (!VirtualProtect(trampolines, size, PAGE_EXECUTE_READ, &ignored))
+    {
+        VirtualFree(trampolines, 0, MEM_RELEASE);
+        return false;
+    }
+    FlushInstructionCache(GetCurrentProcess(), trampolines, size);
+    struct Redirect
+    {
+        DWORD protection;
+        LONG64 expected;
+        LONG64 replacement;
+        bool installed;
+    };
+    Redirect redirects[std::size(hooks)]{};
+    bool ready = true;
+    for (size_t i = 0; i < std::size(hooks); ++i)
+    {
+        const auto& hook = hooks[i];
+        if (!hook.enabled)
+            continue;
+        auto& redirect = redirects[i];
+        auto* address = const_cast<BYTE*>(image + hook.rva);
+        if (!VirtualProtect(address, sizeof(LONG64), PAGE_EXECUTE_READWRITE, &redirect.protection))
+        {
+            ready = false;
+            break;
+        }
+        BYTE patch[sizeof(LONG64)];
+        std::memcpy(patch, hook.expected, sizeof(patch));
+        EncodeJump(patch, hook.original, hook.redirect);
+        std::memcpy(&redirect.expected, hook.expected, sizeof(redirect.expected));
+        std::memcpy(&redirect.replacement, patch, sizeof(redirect.replacement));
+    }
+
+    bool published = false;
+    if (ready)
+    {
+        for (size_t i = 0; i < std::size(hooks); ++i)
+        {
+            const auto& hook = hooks[i];
+            if (!hook.enabled)
+                continue;
+            auto& redirect = redirects[i];
+            auto* address = reinterpret_cast<volatile LONG64*>(const_cast<BYTE*>(image + hook.rva));
+            hook.original = reinterpret_cast<std::uintptr_t>(trampolines + i * stride);
+            if (InterlockedCompareExchange64(address, redirect.replacement, redirect.expected) != redirect.expected)
+            {
+                ready = false;
+                break;
+            }
+            redirect.installed = true;
+            published = true;
+        }
+    }
+
+    for (size_t i = std::size(hooks); i-- > 0;)
+    {
+        const auto& redirect = redirects[i];
+        if (!redirect.protection)
+            continue;
+        auto* address = const_cast<BYTE*>(image + hooks[i].rva);
+        if (redirect.installed && !ready)
+            InterlockedCompareExchange64(reinterpret_cast<volatile LONG64*>(address), redirect.expected,
+                                         redirect.replacement);
+        if (redirect.installed)
+            FlushInstructionCache(GetCurrentProcess(), address, sizeof(LONG64));
+        VirtualProtect(address, sizeof(LONG64), redirect.protection, &ignored);
+    }
+    if (!published)
+        VirtualFree(trampolines, 0, MEM_RELEASE);
+    return ready;
+}
 
 bool SupportedImage()
 {
@@ -2162,19 +2346,6 @@ bool SupportedImage()
         return false;
     }
 
-    for (const auto& patch : patches)
-    {
-        if (patch.ropeOnly && !ropeEnabled)
-            continue;
-        if (std::memcmp(image + patch.startRva, patch.expected, sizeof(patch.expected)) != 0)
-        {
-            if (!patch.ropeOnly)
-                return false;
-            ropeEnabled = false;
-            Log("Parachute rope mode disabled because a rope hook did not match.\r\n");
-        }
-    }
-
     return (mode != Mode::GlideCarry && !ropeEnabled) ||
            (ReadField<const BYTE*>(image, kCanopyCloseSlotRva) == image + kCanopyCloseRva &&
             ReadField<const BYTE*>(image, kCanopyCloseSlotRva + sizeof(void*)) == image + kCanopyCloseNowRva);
@@ -2182,75 +2353,21 @@ bool SupportedImage()
 
 bool Install()
 {
-    struct CodeRegion
-    {
-        BYTE* start;
-        SIZE_T size;
-        DWORD oldProtection;
-    };
-    CodeRegion regions[] = {
-        {const_cast<BYTE*>(image + 0x181000), 0x1000, 0},
-        {const_cast<BYTE*>(image + 0x1A9000), 0x3000, 0},
-        {const_cast<BYTE*>(image + 0x1C3000), ropeEnabled ? SIZE_T{0x1000} : SIZE_T{0}, 0},
-    };
+    if (!InstallTraversalHooks())
+        return false;
+    if (mode != Mode::GlideCarry && !ropeEnabled)
+        return true;
+    if (!SwapSlot(kCanopyCloseSlotRva, reinterpret_cast<void*>(&CloseTrackedCanopy), image + kCanopyCloseRva))
+        return false;
+    if (SwapSlot(kCanopyCloseSlotRva + sizeof(void*), reinterpret_cast<void*>(&CloseTrackedCanopyNow),
+                 image + kCanopyCloseNowRva))
+        return true;
 
-    for (auto& region : regions)
-    {
-        if (!region.size)
-            continue;
-        if (!VirtualProtect(region.start, region.size, PAGE_EXECUTE_READWRITE, &region.oldProtection))
-        {
-            for (const auto& opened : regions)
-            {
-                DWORD ignored;
-                if (opened.oldProtection)
-                    VirtualProtect(opened.start, opened.size, opened.oldProtection, &ignored);
-            }
-            return false;
-        }
-    }
-
-    if (mode == Mode::GlideCarry || ropeEnabled)
-    {
-        auto* slots = reinterpret_cast<void* volatile*>(const_cast<BYTE*>(image + kCanopyCloseSlotRva));
-        DWORD oldProtection;
-        if (!VirtualProtect(const_cast<void**>(slots), 2 * sizeof(void*), PAGE_READWRITE, &oldProtection))
-        {
-            for (const auto& region : regions)
-            {
-                DWORD ignored;
-                if (region.oldProtection)
-                    VirtualProtect(region.start, region.size, region.oldProtection, &ignored);
-            }
-            return false;
-        }
-
-        InterlockedExchangePointer(&slots[0], reinterpret_cast<void*>(&CloseTrackedCanopy));
-        InterlockedExchangePointer(&slots[1], reinterpret_cast<void*>(&CloseTrackedCanopyNow));
-        DWORD ignored;
-        VirtualProtect(const_cast<void**>(slots), 2 * sizeof(void*), oldProtection, &ignored);
-    }
-
-    for (const auto& patch : patches)
-    {
-        if (patch.ropeOnly && !ropeEnabled)
-            continue;
-        auto* call = const_cast<BYTE*>(image + patch.startRva + patch.callOffset);
-        const auto displacement = static_cast<std::uint32_t>(
-            patch.replacement - reinterpret_cast<std::uintptr_t>(call + 5));
-        std::memcpy(call + 1, &displacement, sizeof(displacement));
-    }
-
-    for (const auto& region : regions)
-    {
-        if (!region.oldProtection)
-            continue;
-        FlushInstructionCache(GetCurrentProcess(), region.start, region.size);
-        DWORD ignored;
-        VirtualProtect(region.start, region.size, region.oldProtection, &ignored);
-    }
-    return true;
+    SwapSlot(kCanopyCloseSlotRva, const_cast<BYTE*>(image + kCanopyCloseRva),
+             reinterpret_cast<const void*>(&CloseTrackedCanopy));
+    return false;
 }
+
 }
 
 extern "C" __declspec(dllexport) void __cdecl InitializeASI()

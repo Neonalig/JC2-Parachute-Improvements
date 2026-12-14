@@ -8,6 +8,17 @@ constexpr unsigned kDeployAction = 0x7D;
 constexpr unsigned kBrakeAction = 0x7E;
 constexpr unsigned kBoostAction = 0x7F;
 constexpr unsigned kGrappleAction = 0x80;
+constexpr unsigned kFlyingState = 4;
+
+inline bool IsFlightPhysics(unsigned state)
+{
+    return state == 1 || state == 2 || state == kFlyingState;
+}
+
+inline bool CanGlide(bool controlledAir, unsigned state)
+{
+    return controlledAir && IsFlightPhysics(state);
+}
 
 struct PhysicsObservation
 {
@@ -48,6 +59,7 @@ struct Session
     float groundHold{};
     float launchWindow{};
     bool active{};
+    bool controlledAir{};
     bool commandReady{};
     bool reportedReady{};
     bool suspended{};

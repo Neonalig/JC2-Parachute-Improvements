@@ -34,7 +34,6 @@ constexpr DWORD kCanopyGlideSlotRva = 0xAC24C4;
 constexpr DWORD kCanopyGlideRva = 0x1A9950;
 constexpr DWORD kCanopyLaunchSlotRva = 0xAC2FF4;
 constexpr DWORD kCanopyLaunchRva = 0x1819E0;
-constexpr DWORD kFlyingState = 4;
 constexpr DWORD kReadAnchorRva = 0x278000;
 constexpr DWORD kReleaseWireRva = 0x3504B0;
 constexpr DWORD kReelAvailableSlotRva = 0xAC7844;
@@ -438,7 +437,7 @@ void __fastcall CloseTrackedCanopyNow(void* canopy)
 
 bool CarryCanopyVelocity(void* context, BYTE* input, Velocity& requested)
 {
-    if (mode != Mode::GlideCarry || ReadField<unsigned>(context, 0x10) != kFlyingState ||
+    if (mode != Mode::GlideCarry || ReadField<unsigned>(context, 0x10) != wingsuit::kFlyingState ||
         !ReadField<BYTE>(input, 0x40))
         return false;
 
@@ -910,12 +909,12 @@ bool WingsuitAirState(unsigned state)
     constexpr DWORD states[] = {
         0xD964DC, 0xD965C8, 0xD965A4, 0xD96AE4, 0xD968B0, 0xD966D8, 0xD9662C,
         0xD97030, 0xD9683C, 0xD96DCC, 0xD9670C, 0xD96A54, 0xD96E50, 0xD968F0, 0xD96534,
-        0xD96E14,
+        0xD96E14, 0xD969F4, 0xD96A9C, 0xD96A64, 0xD96FC4, 0xD96BB8, 0xD96B44, 0xD96E9C,
     };
     for (const DWORD address : states)
         if (state && state == ReadField<unsigned>(image, address))
             return true;
-    return InNativeReel(state);
+    return false;
 }
 
 void* WingsuitControls(const BYTE* owner)
@@ -1037,7 +1036,7 @@ wingsuit::Contact ProbeWingsuit(const BYTE* owner, Velocity position, Velocity v
         return {};
 
     using InitCollector = void*(__thiscall*)(void*, void*, void*, void*);
-    using CastRay = bool(__thiscall*)(void*, const WingRay*, float, float, WingRayHit*, void*, int, int, void*);
+    using CastRay = bool(__thiscall*)(void*, const WingRay*, float, float, WingRayHit*, void*, int, int, unsigned);
     const auto init = reinterpret_cast<InitCollector>(image + 0x5ACCA0);
     const auto cast = reinterpret_cast<CastRay>(image + 0x5A9A50);
     const auto direction = Scale(velocity, 1.0f / speed);
@@ -1048,10 +1047,10 @@ wingsuit::Contact ProbeWingsuit(const BYTE* owner, Velocity position, Velocity v
         init(collector, nullptr, nullptr, nullptr);
         const void* vtable = image + 0xAC2E18;
         std::memcpy(collector, &vtable, sizeof(vtable));
-        auto* ignoredBody = ReadField<void*>(owner, 0x30C);
+        const auto collisionGroup = ReadField<unsigned>(owner, 0x30C);
         WingRayHit hit;
         const WingRay ray{Add(position, offset), direction};
-        if (!cast(world, &ray, 0.0f, distance, &hit, collector, 1, 1, ignoredBody) ||
+        if (!cast(world, &ray, 0.0f, distance, &hit, collector, 1, 1, collisionGroup) ||
             !(hit.fraction >= 0.0f && hit.fraction < 1.0f))
             return {};
         const float closing = std::max(0.0f, -Dot(direction, hit.normal));
@@ -1076,7 +1075,7 @@ struct WingPhysicsSample
     bool launch{};
 };
 
-WingPhysicsSample SampleWingsuitPhysics(void* context, BYTE* input, bool observe)
+WingPhysicsSample SampleWingsuitPhysics(void* context, const BYTE* input)
 {
     if (!wingsuitInstalled || wingsuitObservedContext.load() != context)
         return {};
@@ -1090,8 +1089,6 @@ WingPhysicsSample SampleWingsuitPhysics(void* context, BYTE* input, bool observe
     auto& session = wingsuitSession;
     if (session.context == context && !session.suspended)
     {
-        if (observe)
-            session.physics.Observe(state, GetCurrentThreadId());
         result = {wingsuitEpoch, dt, session.active && session.commandReady,
                   session.launchWindow > 0.0f && !session.launched && state == 0};
     }
@@ -1102,14 +1099,20 @@ WingPhysicsSample SampleWingsuitPhysics(void* context, BYTE* input, bool observe
 void FinishWingsuitPhysics(void* context, BYTE* input, Velocity* output, const WingPhysicsSample& sample)
 {
     using namespace wingsuit;
-    if (!sample.active)
+    if (sample.dt == 0.0f)
         return;
     const auto dt = sample.dt;
     auto& session = wingsuitSession;
     const unsigned after = ReadField<unsigned>(context, 0x10);
     AcquireSRWLockExclusive(&wingsuitLock);
-    if (wingsuitEpoch != sample.epoch || session.context != context || !session.active || !session.commandReady ||
-        session.suspended)
+    if (wingsuitEpoch != sample.epoch || session.context != context || session.suspended)
+    {
+        ReleaseSRWLockExclusive(&wingsuitLock);
+        return;
+    }
+
+    session.physics.Observe(after, GetCurrentThreadId());
+    if (!sample.active || !session.active || !session.commandReady)
     {
         ReleaseSRWLockExclusive(&wingsuitLock);
         return;
@@ -1124,12 +1127,17 @@ void FinishWingsuitPhysics(void* context, BYTE* input, Velocity* output, const W
         return;
     }
 
-    if (after == 1 || after == 2 || (after == kFlyingState && session.wire))
+    const bool flightState = CanGlide(session.controlledAir, after);
+    bool firstGlideStep = false;
+    float entrySpeed = 0.0f;
+    if (flightState)
     {
         auto incoming = ReadField<Velocity>(input, 0xA0);
         if (session.carry)
         {
-            RestoreHorizontal(incoming, session.entryVelocity);
+            UseHorizontalSample(incoming, session.entryVelocity);
+            entrySpeed = HorizontalSpeed(incoming);
+            firstGlideStep = true;
             session.carry = false;
         }
         RopeStep rope{};
@@ -1163,6 +1171,15 @@ void FinishWingsuitPhysics(void* context, BYTE* input, Velocity* output, const W
         wingsuitInput.store(nullptr);
     }
     ReleaseSRWLockExclusive(&wingsuitLock);
+
+    if (firstGlideStep && loggingEnabled)
+    {
+        char line[150];
+        std::snprintf(line, sizeof(line),
+                      "First wingsuit glide step. Havok %u, entry horizontal %.2f, output horizontal %.2f, vertical %.2f.\r\n",
+                      after, entrySpeed, HorizontalSpeed(*output), output->y);
+        Log(line);
+    }
 }
 
 struct HavokStateCallbacks
@@ -1190,7 +1207,7 @@ void __fastcall UpdateHavokState(void* self, void*, void* context, BYTE* input, 
         return;
     }
 
-    const auto sample = SampleWingsuitPhysics(context, input, Transition);
+    const auto sample = SampleWingsuitPhysics(context, input);
     if constexpr (Transition)
     {
         const auto wantJump = input[0];
@@ -1341,10 +1358,11 @@ void __fastcall UpdateWingsuit(void* controller)
     const bool canopy = InParachute(owner);
     const unsigned state = MovementState(owner);
     const auto havokState = observation.state;
-    const bool airborne = havokState == 1 || havokState == 2;
     auto* device = ReadField<void*>(actions, 0xD0);
-    const auto* fixedWire = havokState == kFlyingState && device ? FixedPlayerWire(device, owner) : nullptr;
-    const bool canGlide = airborne || (fixedWire && WingsuitAirState(state));
+    const bool reeling = InNativeReel(state);
+    const auto* reelWire = reeling && device ? FixedPlayerWire(device, owner) : nullptr;
+    const bool controlledAir = WingsuitAirState(state) || (reeling && reelWire);
+    const bool canGlide = CanGlide(controlledAir, havokState);
     const bool eligible = canopy || canGlide;
     wingsuitEligibleInput.store(eligible ? input : nullptr);
 
@@ -1380,7 +1398,7 @@ void __fastcall UpdateWingsuit(void* controller)
     const bool inverted = settings && ReadField<DWORD>(settings, 0x8C + 0x26 * sizeof(DWORD)) != 0;
     const bool brake = WingKeyDown(input, kBrakeAction, kBrakeKey, VK_LCONTROL);
     const bool chute = Pressed(read(input, kChuteAction)) || Pressed(read(input, 0x92));
-    const auto* currentWire = havokState == kFlyingState || !device ? fixedWire : FixedPlayerWire(device, owner);
+    const auto* currentWire = reeling || !device ? reelWire : FixedPlayerWire(device, owner);
     static thread_local TrackedRope canopyAnchor{};
     if (canopyAnchor.owner != owner || canopyAnchor.device != device ||
         GetTickCount64() - canopyAnchor.startedAt > 650)
@@ -1407,6 +1425,7 @@ void __fastcall UpdateWingsuit(void* controller)
     session.deployHeld = deploy;
     session.brakeHeld = brake;
     session.controls = controls;
+    session.controlledAir = controlledAir;
     session.facing = facing;
     const bool wasDeploying = session.deployWindow > 0.0f;
     session.deployWindow = std::max(0.0f, session.deployWindow - dt);
@@ -1437,9 +1456,8 @@ void __fastcall UpdateWingsuit(void* controller)
     if (!deploy)
         session.launchHeld = false;
 
-    if (chute || (activeBefore && deployPressed) ||
-        (activeBefore && !airborne && !WingsuitAirState(state) && session.launchWindow == 0.0f) ||
-        (activeBefore && InNativeReel(state) && !currentWire))
+    if (chute || (activeBefore && (deployPressed || canopy ||
+        (!canGlide && session.launchWindow == 0.0f))))
     {
         session.active = false;
         session.deployWindow = 0.0f;

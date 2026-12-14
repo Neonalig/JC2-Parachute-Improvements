@@ -71,6 +71,11 @@ int main()
     const bool clipped = ResolveContact(graze, {{-1.0f, 0.0f, 0.0f}, 0.0f, true}, dt);
     passed &= Check(!clipped && graze.x == 0.0f && graze.z == 40.0f,
                     "A shallow wall graze should retain tangential speed.");
+    passed &= Check(CanGlide(true, kFlyingState), "Controlled freefall can use the Havok Flying state.");
+    passed &= Check(!CanGlide(false, 2) && !CanGlide(false, kFlyingState),
+                    "Havok airborne states alone must not enable flight during ragdoll.");
+    passed &= Check(!CanGlide(true, 0), "Ground physics must stop flight even if the animation has not changed.");
+
     PhysicsObservation observation;
     observation.Observe(2, 100);
     passed &= Check(!observation.Ready(), "One Havok step should not arm the controller.");

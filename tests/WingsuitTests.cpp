@@ -1,4 +1,4 @@
-#include "WingsuitFlight.h"
+#include "WingsuitRuntime.h"
 
 #include <cstdio>
 
@@ -71,5 +71,13 @@ int main()
     const bool clipped = ResolveContact(graze, {{-1.0f, 0.0f, 0.0f}, 0.0f, true}, dt);
     passed &= Check(!clipped && graze.x == 0.0f && graze.z == 40.0f,
                     "A shallow wall graze should retain tangential speed.");
+    PhysicsObservation observation;
+    observation.Observe(2, 100);
+    passed &= Check(!observation.Ready(), "One Havok step should not arm the controller.");
+    observation.Observe(1, 101);
+    passed &= Check(!observation.Ready(), "Steps from different threads should not arm the controller.");
+    observation.Observe(2, 101);
+    passed &= Check(observation.Ready() && observation.state == 2 && observation.thread == 101,
+                    "The controller should use the latest state published by the same physics thread.");
     return passed ? 0 : 1;
 }

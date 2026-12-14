@@ -209,6 +209,11 @@ wingsuit::Session wingsuitSession;
 SRWLOCK wingsuitLock = SRWLOCK_INIT;
 std::atomic<void*> wingsuitInput{};
 std::atomic<void*> wingsuitEligibleInput{};
+std::atomic<const void*> wingsuitObservedContext{};
+std::atomic<DWORD> wingsuitControllerThread{};
+std::uint64_t wingsuitEpoch{};
+LONG wingsuitThreadMismatchReported;
+LONG wingsuitGameplayHooksAttempted;
 LONG releaseGuardsAttempted;
 LONG wingsuitPoseAttempted;
 using CheckCondition = bool(__thiscall*)(const void*, const void*);
@@ -218,6 +223,7 @@ CheckCondition nextWingAboveWater;
 
 void InstallWireReleaseGuards();
 void InstallWingsuitPose();
+void InstallWingsuitGameplayHooks();
 void __fastcall DeferCloseRangeRelease(void* device);
 bool UpdateWingsuitPhysics(void* context, BYTE* input, Velocity* output, UpdateCharacterState update);
 bool ActiveWingsuit(const BYTE* owner);
@@ -754,7 +760,7 @@ void __fastcall ReadParachuteInput(void* binding, void*, const BYTE* owner, void
 
 void __fastcall KeepRopeOutsideAimCone(void* device)
 {
-    const auto* owner = LocalPlayerOwner();
+    const auto* owner = parachuteInputOwner || wingsuitInput.load() ? LocalPlayerOwner() : nullptr;
     const bool keep = owner && ((ropeEnabled && parachuteInputOwner == owner && InParachute(owner)) ||
                                 ActiveWingsuit(owner));
     const auto* wire = keep ? FixedPlayerWire(device, owner) : nullptr;
@@ -1030,6 +1036,9 @@ wingsuit::Contact ProbeWingsuit(const BYTE* owner, Velocity position, Velocity v
 bool UpdateWingsuitPhysics(void* context, BYTE* input, Velocity* output, UpdateCharacterState update)
 {
     using namespace wingsuit;
+    if (!context || wingsuitObservedContext.load() != context)
+        return false;
+
     const float dt = ReadField<float>(input, 0x88);
     if (!(dt > 0.0f && dt <= 0.125f))
         return false;
@@ -1037,7 +1046,14 @@ bool UpdateWingsuitPhysics(void* context, BYTE* input, Velocity* output, UpdateC
     const unsigned before = ReadField<unsigned>(context, 0x10);
     AcquireSRWLockExclusive(&wingsuitLock);
     auto& session = wingsuitSession;
-    const bool enabled = session.context == context && session.active && !session.suspended;
+    if (session.context != context || session.suspended)
+    {
+        ReleaseSRWLockExclusive(&wingsuitLock);
+        return false;
+    }
+    const auto epoch = wingsuitEpoch;
+    session.physics.Observe(before, GetCurrentThreadId());
+    const bool enabled = session.active && session.commandReady;
     const bool launching = enabled && session.launchWindow > 0.0f && !session.launched && before == 0;
     ReleaseSRWLockExclusive(&wingsuitLock);
     if (!enabled)
@@ -1051,7 +1067,8 @@ bool UpdateWingsuitPhysics(void* context, BYTE* input, Velocity* output, UpdateC
 
     const unsigned after = ReadField<unsigned>(context, 0x10);
     AcquireSRWLockExclusive(&wingsuitLock);
-    if (session.context != context || !session.active || session.suspended)
+    if (wingsuitEpoch != epoch || session.context != context || !session.active || !session.commandReady ||
+        session.suspended)
     {
         ReleaseSRWLockExclusive(&wingsuitLock);
         return true;
@@ -1108,21 +1125,61 @@ bool UpdateWingsuitPhysics(void* context, BYTE* input, Velocity* output, UpdateC
     return true;
 }
 
+void SuspendWingsuit(bool clearOwner)
+{
+    wingsuitInput.store(nullptr);
+    wingsuitEligibleInput.store(nullptr);
+    wingsuitObservedContext.store(nullptr);
+    AcquireSRWLockExclusive(&wingsuitLock);
+    if (clearOwner)
+        wingsuitSession = {};
+    if (!wingsuitSession.suspended)
+        ++wingsuitEpoch;
+    wingsuitSession.suspended = true;
+    wingsuitSession.commandReady = false;
+    wingsuitSession.physics = {};
+    ReleaseSRWLockExclusive(&wingsuitLock);
+}
+
+bool OnWingsuitControllerThread()
+{
+    DWORD process = 0;
+    const auto window = GetForegroundWindow();
+    const auto thread = window ? GetWindowThreadProcessId(window, &process) : 0;
+    const auto current = GetCurrentThreadId();
+    if (process != GetCurrentProcessId())
+    {
+        if (wingsuitControllerThread.load() == current && wingsuitObservedContext.load())
+            SuspendWingsuit(false);
+        return false;
+    }
+    if (thread != current)
+    {
+        if (InterlockedExchange(&wingsuitThreadMismatchReported, 1) == 0)
+        {
+            char line[144];
+            std::snprintf(line, sizeof(line), "Wingsuit deferred on controller thread %lu; game window thread %lu.\r\n",
+                          current, thread);
+            Log(line);
+        }
+        return false;
+    }
+    if (wingsuitControllerThread.exchange(current) != current)
+        SuspendWingsuit(true);
+    return true;
+}
+
 void __fastcall UpdateWingsuit(void* controller)
 {
     using namespace wingsuit;
     reinterpret_cast<PlayerAim>(image + 0x2F2020)(controller);
-    if (!wingsuitInstalled)
+    if (!wingsuitInstalled || !OnWingsuitControllerThread())
         return;
 
     const auto* owner = LocalPlayerOwner();
     if (!owner)
     {
-        wingsuitInput.store(nullptr);
-        wingsuitEligibleInput.store(nullptr);
-        AcquireSRWLockExclusive(&wingsuitLock);
-        wingsuitSession = {};
-        ReleaseSRWLockExclusive(&wingsuitLock);
+        SuspendWingsuit(true);
         return;
     }
     if (ReadField<const BYTE*>(controller, 0x48) != owner)
@@ -1133,18 +1190,61 @@ void __fastcall UpdateWingsuit(void* controller)
     const auto* character = owner + kCharacterInterfaceOffset;
     const auto* physics = ReadField<const void*>(character, kPhysicsCharacterOffset);
     const auto* context = physics ? ReadField<const void*>(physics, kHavokContextOffset) : nullptr;
-    if (!input || !context)
+    const auto* actions = ReadField<const void*>(owner, 0x484);
+    if (!input || !context || !actions || !ReadField<const void*>(owner, 0x48C))
     {
+        SuspendWingsuit(false);
+        return;
+    }
+
+    AcquireSRWLockExclusive(&wingsuitLock);
+    auto& session = wingsuitSession;
+    if (session.owner != owner || session.context != context)
+    {
+        session = {};
+        ++wingsuitEpoch;
+        session.owner = owner;
+        session.context = context;
+        session.deployHeld = true;
         wingsuitInput.store(nullptr);
         wingsuitEligibleInput.store(nullptr);
+    }
+    session.suspended = false;
+    wingsuitObservedContext.store(context);
+    const auto observation = session.physics;
+    const bool tracking = session.active || session.deployWindow > 0.0f || session.releaseRope || session.impact;
+    const bool reportReady = observation.Ready() && !session.reportedReady;
+    session.reportedReady = session.reportedReady || reportReady;
+    ReleaseSRWLockExclusive(&wingsuitLock);
+    if (!observation.Ready())
+        return;
+    if (reportReady)
+    {
+        char line[160];
+        std::snprintf(line, sizeof(line), "Wingsuit ready at %llu ms. Controller thread %lu, Havok thread %u.\r\n",
+                      GetTickCount64(), GetCurrentThreadId(), observation.thread);
+        Log(line);
+    }
+
+    const bool deploy = WingKeyDown(input, kDeployAction, 'E');
+    const bool boost = wingsuitBooster.enabled && WingKeyDown(input, kBoostAction, VK_LSHIFT);
+    if (!deploy && !tracking)
+    {
         AcquireSRWLockExclusive(&wingsuitLock);
-        wingsuitSession.suspended = true;
+        session.deployHeld = false;
+        session.groundHold = 0.0f;
+        session.launchHeld = false;
+        session.brakeHeld = false;
+        if (wingsuitBooster.enabled && !boost)
+        {
+            session.flight.charge = std::min(1.0f, session.flight.charge + dt / wingsuitBooster.recharge);
+            if (session.flight.charge >= 0.2f)
+                session.flight.empty = false;
+        }
         ReleaseSRWLockExclusive(&wingsuitLock);
         return;
     }
 
-    InstallWireReleaseGuards();
-    InstallWingsuitPose();
     const auto read = reinterpret_cast<InputAction>(image + kInputActionRva);
     const auto amount = reinterpret_cast<InputAmount>(image + kInputAmountRva);
     const auto axis = [=](unsigned positive, unsigned negative) {
@@ -1153,17 +1253,14 @@ void __fastcall UpdateWingsuit(void* controller)
         return std::clamp((pos ? amount(pos) : 0.0f) - (neg ? amount(neg) : 0.0f), -1.0f, 1.0f);
     };
     const auto* settings = ReadField<const void*>(image, kInputSettingsSlotRva);
-    const bool inverted = ReadField<DWORD>(settings, 0x8C + 0x26 * sizeof(DWORD)) != 0;
-    const bool deploy = WingKeyDown(input, kDeployAction, 'E');
+    const bool inverted = settings && ReadField<DWORD>(settings, 0x8C + 0x26 * sizeof(DWORD)) != 0;
     const bool brake = WingKeyDown(input, kBrakeAction, VK_LCONTROL);
-    const bool boost = wingsuitBooster.enabled && WingKeyDown(input, kBoostAction, VK_LSHIFT);
     const bool chute = Pressed(read(input, kChuteAction)) || Pressed(read(input, 0x92));
     const bool canopy = InParachute(owner);
     const unsigned state = MovementState(owner);
     const bool eligible = canopy || WingsuitAirState(state);
     wingsuitEligibleInput.store(eligible ? input : nullptr);
-    const auto havokState = ReadField<unsigned>(context, 0x10);
-    const auto* actions = ReadField<const void*>(owner, 0x484);
+    const auto havokState = observation.state;
     auto* device = actions ? ReadField<void*>(actions, 0xD0) : nullptr;
     const auto* fixedWire = device ? FixedPlayerWire(device, owner) : nullptr;
     static thread_local TrackedRope canopyAnchor{};
@@ -1186,14 +1283,7 @@ void __fastcall UpdateWingsuit(void* controller)
     const Controls controls{axis(kMoveBackwardAction, kMoveForwardAction) * (inverted ? -1.0f : 1.0f),
                             axis(0x21, 0x20), brake, boost};
     AcquireSRWLockExclusive(&wingsuitLock);
-    auto& session = wingsuitSession;
-    if (session.owner != owner || session.context != context)
-    {
-        session = {};
-        session.owner = owner;
-        session.context = context;
-    }
-    session.suspended = false;
+    session.commandReady = false;
     const bool deployPressed = deploy && !session.deployHeld;
     const bool brakePressed = brake && !session.brakeHeld;
     session.deployHeld = deploy;
@@ -1255,6 +1345,8 @@ void __fastcall UpdateWingsuit(void* controller)
     }
     ReleaseSRWLockExclusive(&wingsuitLock);
 
+    if (cut || started)
+        InstallWingsuitGameplayHooks();
     if (cut)
     {
         if (fixedWire)
@@ -1292,6 +1384,7 @@ void __fastcall UpdateWingsuit(void* controller)
     session.anchor = anchor;
     session.contact = contact;
     session.position = position;
+    session.commandReady = session.active;
     wingsuitInput.store(session.active ? input : nullptr);
     ReleaseSRWLockExclusive(&wingsuitLock);
 
@@ -1310,7 +1403,7 @@ const BYTE* __fastcall ReadWingsuitAction(void* input, void*, unsigned action, i
     using NativeAction = const BYTE*(__thiscall*)(void*, unsigned, int);
     const auto native = reinterpret_cast<NativeAction>(image + 0x5828A0);
     const auto* stock = native(input, action, device);
-    if (device != -1 || !wingsuitInstalled)
+    if (device != -1 || !wingsuitInstalled || GetCurrentThreadId() != wingsuitControllerThread.load())
         return stock;
 
     if (action == kReelInAction && wingsuitEligibleInput.load() == input &&
@@ -1336,17 +1429,21 @@ const BYTE* __fastcall ReadWingsuitAction(void* input, void*, unsigned action, i
 bool InstallWingsuitCall(DWORD rva, DWORD original, std::uintptr_t replacement)
 {
     auto* call = const_cast<BYTE*>(image + rva);
-    if (*call != 0xE8 || ReadField<DWORD>(call, 1) != original - rva - 5)
+    const auto expected = static_cast<LONG>(original - rva - 5);
+    const auto operand = reinterpret_cast<std::uintptr_t>(call + 1);
+    if (operand % alignof(LONG) || *call != 0xE8 || ReadField<LONG>(call, 1) != expected)
         return false;
     DWORD protection;
     if (!VirtualProtect(call, 5, PAGE_EXECUTE_READWRITE, &protection))
         return false;
-    const auto displacement = static_cast<DWORD>(replacement - reinterpret_cast<std::uintptr_t>(call + 5));
-    std::memcpy(call + 1, &displacement, sizeof(displacement));
-    FlushInstructionCache(GetCurrentProcess(), call, 5);
+    const auto displacement = static_cast<LONG>(replacement - reinterpret_cast<std::uintptr_t>(call + 5));
+    const bool installed = InterlockedCompareExchange(reinterpret_cast<volatile LONG*>(operand), displacement,
+                                                      expected) == expected;
+    if (installed)
+        FlushInstructionCache(GetCurrentProcess(), call, 5);
     DWORD ignored;
     VirtualProtect(call, 5, protection, &ignored);
-    return true;
+    return installed;
 }
 
 void InstallWingsuit()
@@ -1357,12 +1454,27 @@ void InstallWingsuit()
         Log("Wingsuit controller update did not match the supported executable.\r\n");
         return;
     }
-    if (!InstallWingsuitCall(0x584149, 0x5828A0, reinterpret_cast<std::uintptr_t>(&ReadWingsuitAction)))
+    Log("Wingsuit waiting for the local controller and Havok steps.\r\n");
+}
+
+void InstallWingsuitGameplayHooks()
+{
+    if (InterlockedExchange(&wingsuitGameplayHooksAttempted, 1))
+        return;
+
+    InstallWireReleaseGuards();
+    InstallWingsuitPose();
+    if (!InstallReleaseGuard(0x584148, 1, static_cast<LONG64>(0xC25DFFFFE752E850ULL),
+                             reinterpret_cast<std::uintptr_t>(&ReadWingsuitAction)))
         Log("Wingsuit grapple binding unavailable. Using the stock grapple binding.\r\n");
-    if (!ropeEnabled && !InstallWingsuitCall(0x1C30C5, kReleaseWireRva,
-                                             reinterpret_cast<std::uintptr_t>(&DeferCloseRangeRelease)))
-        Log("Wingsuit close-range rope guard unavailable.\r\n");
-    Log(wingsuitBooster.enabled ? "Wingsuit enabled with the booster.\r\n" : "Wingsuit enabled.\r\n");
+
+    AcquireSRWLockShared(&wingsuitLock);
+    const auto physicsThread = wingsuitSession.physics.thread;
+    ReleaseSRWLockShared(&wingsuitLock);
+    char line[142];
+    std::snprintf(line, sizeof(line), "Wingsuit armed on controller thread %lu; last Havok step on thread %u.\r\n",
+                  GetCurrentThreadId(), physicsThread);
+    Log(line);
 }
 
 void __fastcall TryNativeReel(void* controller)
@@ -1590,11 +1702,9 @@ bool SwapSlot(DWORD rva, void* replacement, const void* expected)
 
 bool WantsWingsuitPose(const void* context)
 {
-    const auto* owner = LocalPlayerOwner();
-    if (!owner || ReadField<const BYTE*>(context, 0x10) != owner)
-        return false;
+    const auto* owner = context ? ReadField<const BYTE*>(context, 0x10) : nullptr;
     AcquireSRWLockShared(&wingsuitLock);
-    const bool wantsPose = wingsuitSession.owner == owner && !wingsuitSession.suspended &&
+    const bool wantsPose = owner && wingsuitSession.owner == owner && !wingsuitSession.suspended &&
         (wingsuitSession.active || wingsuitSession.deployWindow > 0.0f);
     ReleaseSRWLockShared(&wingsuitLock);
     return wantsPose;

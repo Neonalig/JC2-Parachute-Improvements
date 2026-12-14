@@ -7,6 +7,8 @@
 
 # Wingsuit Test
 
+For the save-load preview, keep the existing composer and leave the Wingsuit manifest disabled. Load a save and wait for the world to finish loading before pressing E. Use JC2's usual Grapple binding for this test. With `Logging=1`, the plugin records the controller and Havok thread IDs when ready and when the suit first deploys.
+
 1. Open PC Controls, then Wingsuit. Check Deploy Wingsuit, Air Brake, Wingsuit Boost, and Wingsuit Grapple. If an existing profile shows blank new bindings, assign them in Controls or use Restore Defaults to load the composed keyboard map.
 2. Jump off a ridge and press E. Dive with W, flare with S, turn with A/D, then use Space to open the chute. Press E again from the chute. Repeat from a fixed grapple.
 3. Grapple a fixed point with RMB while flying. Pull up around a lip to check crest release. On a second pass tap or hold Ctrl to detach and brake. Confirm walking and vehicle controls still use their usual bindings.

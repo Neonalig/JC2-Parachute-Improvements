@@ -943,8 +943,8 @@ bool WingKeyDown(void* input, unsigned action, unsigned nativeDefault, int defau
         for (auto entry = begin; entry < end; entry += 8)
         {
             const auto* binding = reinterpret_cast<const void*>(entry);
-            if (ReadField<unsigned>(binding, 4) == action)
-                return ReadField<unsigned>(binding, 0) == nativeDefault;
+            if (ReadField<unsigned>(binding, 0) == action)
+                return ReadField<unsigned>(binding, sizeof(unsigned)) == nativeDefault;
         }
     }
     return true;
@@ -1198,7 +1198,8 @@ void __fastcall UpdateWingsuit(void* controller)
         const OverrideActionPhase grapple(input, 0x51, static_cast<BYTE>(mapped), mapped >= 2);
         const OverrideActionPhase primary(input, 0x0C, 0, mapped >= 2);
         const OverrideActionPhase secondary(input, 0x0F, 0, mapped >= 2);
-        auto* reelInput = ownsInput && !nativeReelIn ? WingsuitControls(player) : eligible;
+        void* canopyInput = ownsInput && InParachute(player) ? WingsuitControls(player) : nullptr;
+        auto* reelInput = nativeReelIn ? eligible : canopyInput;
         const OverrideActionPhase reel(reelInput, kReelInAction, 0, !ReelInputAllowed(reelInput));
         nextWingsuitAim.load()(controller);
     }
@@ -1671,11 +1672,11 @@ void ApplyRopeVelocity(Velocity& command)
 bool __fastcall KeepCanopyDuringReel(void* action, void*, const BYTE* character)
 {
     const auto* owner = LocalPlayerOwner();
-    if (owner && character == owner + kCharacterInterfaceOffset)
+    if (owner && character == owner + kCharacterInterfaceOffset && InParachute(owner))
     {
         if (!nativeReelIn)
             return false;
-        if (ropeEnabled && ReadField<BYTE>(owner, 0x47C) && GetCanopy(character) && InParachute(owner))
+        if (ropeEnabled && ReadField<BYTE>(owner, 0x47C) && GetCanopy(character))
         {
             const auto* actions = ReadField<const void*>(owner, 0x484);
             const auto* device = actions ? ReadField<const void*>(actions, 0xD0) : nullptr;

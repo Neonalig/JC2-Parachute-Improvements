@@ -1,7 +1,7 @@
 # Install
 
 1. Exit Just Cause 2.
-2. Extract the Wingsuit preview beside `JustCause2.exe` in the Win32 Steam game folder. Install Asset Composition 0.3.0 Preview 7 or newer from its separate ZIP for the Wingsuit Controls page. If you have a tuned parachute INI, add the two Wingsuit sections to your existing file.
+2. Extract the Wingsuit preview beside `JustCause2.exe` in the Win32 Steam game folder. Install Asset Composition 0.3.0 Preview 8 or newer from its separate ZIP for the Wingsuit Controls page. If you have a tuned parachute INI, add the two Wingsuit sections to your existing file.
 3. Start the game with a Win32 ASI loader that calls `InitializeASI`. If an ASI already loads in this install, keep the existing loader.
 4. For diagnostics, set `Logging=1` under `[Momentum]` before starting the game. Check that `JC2ParachuteMomentumFix.log` reports the mode and that the native controller is ready. Logging defaults to off.
 
@@ -29,7 +29,7 @@ Set `Mode` under `[Momentum]` in the INI and restart the game.
 
 Set `RopeGrapple=1` under `[Momentum]` to use the rope pull when the canopy is already open. It applies to fixed world anchors. Leave `RopeGrapple=0` for the stock pull. Restart after changing the INI.
 
-Set `NativeReelIn=1` under `[Momentum]` to restore the stock Reel In prompt and command. If the Reel In and Deploy Wingsuit bindings match, Deploy Wingsuit takes priority in the air. Use a separate Reel In binding to manually reel in while airborne.
+Set `NativeReelIn=1` under `[Momentum]` to restore the stock Reel In prompt and command while parachuting. If the Reel In and Deploy Wingsuit bindings match, Deploy Wingsuit takes priority in the air. Use a separate Reel In binding to manually reel in while airborne.
 
 With Rope Grapple enabled, `BalancedGlide=1` trades forward speed for lift with the cable detached. A fast launch carries Rico higher than a slow glide. Balanced Glide defaults to on and has no effect when `RopeGrapple=0`. Set `BalancedGlide=0` to use the stock climb with Rope Grapple enabled.
 

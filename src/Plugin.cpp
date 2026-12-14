@@ -62,6 +62,10 @@ constexpr unsigned kMoveForwardAction = 0x1E;
 constexpr unsigned kMoveBackwardAction = 0x1F;
 constexpr unsigned kChuteAction = 0x47;
 constexpr unsigned kReelInAction = 0x52;
+constexpr unsigned kDeployKey = 4;
+constexpr unsigned kBrakeKey = 53;
+constexpr unsigned kBoostKey = 51;
+constexpr unsigned kGrappleKey = 110;
 constexpr BYTE kPressed = 2;
 constexpr DWORD kWallMovementRva = 0x3EBC20;
 constexpr float kReelHandoffSeconds = 0.9f;
@@ -182,6 +186,7 @@ volatile LONG initialized;
 Mode mode = Mode::GlideCarry;
 bool loggingEnabled;
 bool ropeEnabled;
+bool nativeReelIn;
 bool balancedGlideRequested;
 volatile LONG reelGuardAttempted;
 SRWLOCK playerAimSlotLock = SRWLOCK_INIT;
@@ -222,6 +227,7 @@ void InstallWingsuitGameplayHooks();
 bool InstallCharacterPhysics();
 bool Install();
 void* WingsuitControls(const BYTE* owner);
+bool ReelInputAllowed(void* input);
 const BYTE* __fastcall ReadRopePitch(void* input, void*, unsigned action);
 const BYTE* __fastcall ReadChuteCommand(void* input, void*, unsigned action);
 void MarkManualCut(const BYTE* owner);
@@ -314,6 +320,7 @@ void LoadSettings()
 
     loggingEnabled = GetPrivateProfileIntW(L"Momentum", L"Logging", 0, path) == 1;
     ropeEnabled = GetPrivateProfileIntW(L"Momentum", L"RopeGrapple", 0, path) == 1;
+    nativeReelIn = GetPrivateProfileIntW(L"Momentum", L"NativeReelIn", 0, path) == 1;
     balancedGlideRequested = GetPrivateProfileIntW(L"Momentum", L"BalancedGlide", 1, path) == 1;
 
     LoadWingsuitSettings(path);
@@ -392,7 +399,7 @@ void EndGlide(void* canopy, const char* event, const void* caller)
     }
     const auto rope = ropeEnabled ? TakeRope(canopy) : TrackedRope{};
     const auto callerRva = reinterpret_cast<std::uintptr_t>(caller) - reinterpret_cast<std::uintptr_t>(image);
-    if (rope.wire && rope.manualCut && callerRva == kParachuteExitCallerRva && nextPlayerAim.load())
+    if (nativeReelIn && rope.wire && rope.manualCut && callerRva == kParachuteExitCallerRva && nextPlayerAim.load())
     {
         AcquireSRWLockExclusive(&ropeLock);
         const auto now = GetTickCount64();
@@ -548,7 +555,7 @@ void ReadFirstGlideVelocity(void* character, Velocity* velocity)
     {
         ropeStep.character = static_cast<const BYTE*>(character);
         ropeStep.velocity = *velocity;
-        if (ropeEnabled)
+        if (nativeReelIn)
             InstallReelGuard(ropeStep.character);
     }
     handoff.traceSample = false;
@@ -631,22 +638,24 @@ void __fastcall UpdateCanopyGlide(void* glide, void*, const void* playerRef, voi
     auto* controlled = const_cast<BYTE*>(character);
     Velocity original{};
     ReadFirstGlideVelocity(controlled, &original);
-    auto* actions = ropeEnabled ? WingsuitControls(player.owner) : nullptr;
+    auto* actions = ropeEnabled || !nativeReelIn ? WingsuitControls(player.owner) : nullptr;
+    const bool allowReel = ReelInputAllowed(actions);
     const auto read = reinterpret_cast<InputAction>(image + kInputActionRva);
-    if (actions)
+    if (ropeEnabled && actions)
         ReadRopePitch(actions, nullptr, kMoveForwardAction);
 
     auto* device = const_cast<void*>(player.device);
     Velocity anchor{};
-    if (actions && device && FixedPlayerWire(device, player.owner))
+    if (ropeEnabled && actions && device && FixedPlayerWire(device, player.owner))
         CaptureRopeAnchor(device, &anchor);
-    const auto* cut = actions ? ReadChuteCommand(actions, nullptr, kChuteAction) : nullptr;
+    const auto* cut = ropeEnabled && actions ? ReadChuteCommand(actions, nullptr, kChuteAction) : nullptr;
     const bool manual = cut && (ReadField<BYTE>(cut, 3) & 7) == kPressed;
     if (manual)
         MarkManualCut(player.owner);
     {
         const OverrideActionPhase chute(actions, kChuteAction, kPressed,
             manual && cut != read(actions, kChuteAction));
+        const OverrideActionPhase reel(actions, kReelInAction, 0, !allowReel);
         native(glide, playerRef, input);
     }
     if (FindLocalPlayer().owner == player.owner && GetCanopy(character))
@@ -746,7 +755,8 @@ const BYTE* __fastcall ReadRopePitch(void* input, void*, unsigned action)
     const bool inverted = settings && ReadField<DWORD>(settings, 0x8C + 0x26 * sizeof(DWORD)) != 0;
     const float pitch = forwardAmount - (backward ? amount(backward) : 0.0f);
     ropeStep.pitch = inverted ? -pitch : pitch;
-    ropeStep.cutRequested = Pressed(read(input, kReelInAction)) || Pressed(read(input, kChuteAction));
+    ropeStep.cutRequested = Pressed(read(input, kChuteAction)) ||
+                            (ReelInputAllowed(input) && Pressed(read(input, kReelInAction)));
     glideInputCharacter = ropeStep.character;
     return forward;
 }
@@ -755,7 +765,7 @@ const BYTE* __fastcall ReadChuteCommand(void* input, void*, unsigned action)
 {
     const auto read = reinterpret_cast<InputAction>(image + kInputActionRva);
     const auto* chute = read(input, action);
-    if (Pressed(chute) || !glideInputCharacter)
+    if (Pressed(chute) || !glideInputCharacter || !ReelInputAllowed(input))
         return chute;
 
     const auto* owner = LocalPlayerOwner();
@@ -914,20 +924,37 @@ unsigned WingPhase(const BYTE* action)
     return action ? ReadField<BYTE>(action, 3) & 7u : 0;
 }
 
-bool WingKeyDown(void* input, unsigned action, int defaultKey)
+bool WingKeyDown(void* input, unsigned action, unsigned nativeDefault, int defaultKey)
 {
     const auto read = reinterpret_cast<InputAction>(image + kInputActionRva);
     const auto phase = WingPhase(read(input, action));
+    if (phase == 2 || phase == 3)
+        return true;
+    if (!(GetAsyncKeyState(defaultKey) & 0x8000))
+        return false;
+
     const auto* devices = ReadField<const void*>(image, kInputSettingsSlotRva);
+    if (!devices)
+        return false;
     const auto begin = ReadField<std::uintptr_t>(devices, 0x16C);
     const auto end = ReadField<std::uintptr_t>(devices, 0x170);
     if (begin && end >= begin && (end - begin) % 8 == 0 && end - begin <= 1024 * 8)
     {
         for (auto entry = begin; entry < end; entry += 8)
-            if (ReadField<unsigned>(reinterpret_cast<const void*>(entry), 4) == action)
-                return phase == 2 || phase == 3;
+        {
+            const auto* binding = reinterpret_cast<const void*>(entry);
+            if (ReadField<unsigned>(binding, 4) == action)
+                return ReadField<unsigned>(binding, 0) == nativeDefault;
+        }
     }
-    return phase == 2 || phase == 3 || (GetAsyncKeyState(defaultKey) & 0x8000);
+    return true;
+}
+
+bool ReelInputAllowed(void* input)
+{
+    return nativeReelIn && (!wingsuitInstalled || !input ||
+        GetCurrentThreadId() != wingsuitControllerThread.load() || FocusedSimulationStep() <= 0.0f ||
+        !WingKeyDown(input, wingsuit::kDeployAction, kDeployKey, 'E'));
 }
 
 struct WingRay
@@ -1162,12 +1189,17 @@ void __fastcall UpdateWingsuit(void* controller)
         auto* input = ownsInput ? wingsuitInput.load() : nullptr;
         auto* eligible = ownsInput ? wingsuitEligibleInput.load() : nullptr;
         const auto read = reinterpret_cast<InputAction>(image + kInputActionRva);
-        const auto mapped = input ? WingPhase(read(input, kGrappleAction)) : 0;
+        static thread_local bool grappleHeld;
+        const auto nativeGrapple = input ? WingPhase(read(input, kGrappleAction)) : 0;
+        const bool grappleDown = input && FocusedSimulationStep() > 0.0f &&
+            WingKeyDown(input, kGrappleAction, kGrappleKey, VK_RBUTTON);
+        const unsigned mapped = nativeGrapple >= 2 ? nativeGrapple : grappleDown ? (grappleHeld ? 3u : kPressed) : 0u;
+        grappleHeld = grappleDown;
         const OverrideActionPhase grapple(input, 0x51, static_cast<BYTE>(mapped), mapped >= 2);
         const OverrideActionPhase primary(input, 0x0C, 0, mapped >= 2);
         const OverrideActionPhase secondary(input, 0x0F, 0, mapped >= 2);
-        const OverrideActionPhase reel(eligible, kReelInAction, 0,
-            eligible && WingKeyDown(eligible, kDeployAction, 'E'));
+        auto* reelInput = ownsInput && !nativeReelIn ? WingsuitControls(player) : eligible;
+        const OverrideActionPhase reel(reelInput, kReelInAction, 0, !ReelInputAllowed(reelInput));
         nextWingsuitAim.load()(controller);
     }
     DWORD expected = 0;
@@ -1194,6 +1226,8 @@ void __fastcall UpdateWingsuit(void* controller)
             return;
         }
         Log("Traversal callbacks attached on the native player controller thread.\r\n");
+        if (!nativeReelIn)
+            InstallReelGuard(owner + kCharacterInterfaceOffset);
         if (wingsuitRequested || mode == Mode::GlideCarry || loggingEnabled)
         {
             const bool physicsAttached = InstallCharacterPhysics();
@@ -1244,8 +1278,15 @@ void __fastcall UpdateWingsuit(void* controller)
         Log(line);
     }
 
-    const bool deploy = WingKeyDown(input, kDeployAction, 'E');
-    const bool boost = wingsuitBooster.enabled && WingKeyDown(input, kBoostAction, VK_LSHIFT);
+    const bool canopy = GetCanopy(character) || InParachute(owner);
+    const unsigned state = MovementState(owner);
+    const auto havokState = observation.state;
+    const bool airborne = havokState == 1 || havokState == 2;
+    const bool eligible = canopy || airborne || WingsuitAirState(state);
+    wingsuitEligibleInput.store(eligible ? input : nullptr);
+
+    const bool deploy = WingKeyDown(input, kDeployAction, kDeployKey, 'E');
+    const bool boost = wingsuitBooster.enabled && WingKeyDown(input, kBoostAction, kBoostKey, VK_LSHIFT);
     if (!deploy && !tracking)
     {
         AcquireSRWLockExclusive(&wingsuitLock);
@@ -1272,13 +1313,8 @@ void __fastcall UpdateWingsuit(void* controller)
     };
     const auto* settings = ReadField<const void*>(image, kInputSettingsSlotRva);
     const bool inverted = settings && ReadField<DWORD>(settings, 0x8C + 0x26 * sizeof(DWORD)) != 0;
-    const bool brake = WingKeyDown(input, kBrakeAction, VK_LCONTROL);
+    const bool brake = WingKeyDown(input, kBrakeAction, kBrakeKey, VK_LCONTROL);
     const bool chute = Pressed(read(input, kChuteAction)) || Pressed(read(input, 0x92));
-    const bool canopy = InParachute(owner);
-    const unsigned state = MovementState(owner);
-    const bool eligible = canopy || WingsuitAirState(state);
-    wingsuitEligibleInput.store(eligible ? input : nullptr);
-    const auto havokState = observation.state;
     auto* device = actions ? ReadField<void*>(actions, 0xD0) : nullptr;
     const auto* fixedWire = device ? FixedPlayerWire(device, owner) : nullptr;
     static thread_local TrackedRope canopyAnchor{};
@@ -1308,7 +1344,9 @@ void __fastcall UpdateWingsuit(void* controller)
     session.brakeHeld = brake;
     session.controls = controls;
     session.facing = facing;
+    const bool wasDeploying = session.deployWindow > 0.0f;
     session.deployWindow = std::max(0.0f, session.deployWindow - dt);
+    const bool deployExpired = wasDeploying && session.deployWindow == 0.0f;
     session.launchWindow = std::max(0.0f, session.launchWindow - dt);
     session.groundHold = deploy && !session.active && havokState == 0 && actions
                            ? session.groundHold + dt : 0.0f;
@@ -1336,15 +1374,15 @@ void __fastcall UpdateWingsuit(void* controller)
         session.launchHeld = false;
 
     if (chute || (activeBefore && deployPressed) ||
-        (activeBefore && !WingsuitAirState(state) && session.launchWindow == 0.0f) ||
+        (activeBefore && !airborne && !WingsuitAirState(state) && session.launchWindow == 0.0f) ||
         (activeBefore && InNativeReel(state) && !fixedWire))
     {
         session.active = false;
         session.deployWindow = 0.0f;
         session.launchWindow = 0.0f;
     }
-    else if (session.deployWindow > 0.0f && !canopy && WingsuitAirState(state) &&
-             (havokState == 1 || havokState == 2 || (havokState == kFlyingState && fixedWire)))
+    else if (session.deployWindow > 0.0f && !canopy &&
+             (airborne || (havokState == kFlyingState && fixedWire && WingsuitAirState(state))))
     {
         session.active = true;
         session.deployWindow = 0.0f;
@@ -1363,6 +1401,15 @@ void __fastcall UpdateWingsuit(void* controller)
     }
     ReleaseSRWLockExclusive(&wingsuitLock);
 
+    if (deployPressed || deployExpired)
+    {
+        char line[160];
+        std::snprintf(line, sizeof(line),
+            "Wingsuit deploy %s. Movement %08X, Havok %u, canopy %u, parachute input %u, eligible %u.\r\n",
+            deployPressed ? "pressed" : "timed out", state, havokState, unsigned(canopy), unsigned(chute),
+            unsigned(eligible));
+        Log(line);
+    }
     if (cut || started)
         InstallWingsuitGameplayHooks();
     if (cut)
@@ -1380,7 +1427,10 @@ void __fastcall UpdateWingsuit(void* controller)
             reinterpret_cast<ReadAnchor>(image + kReadAnchorRva)(device, &canopyAnchor.anchor);
         }
         if (!reinterpret_cast<Detach>(image + kDetachRva)(const_cast<BYTE*>(owner), 0))
+        {
             canopyAnchor = {};
+            Log("Wingsuit canopy cut was rejected.\r\n");
+        }
     }
     if (started && canopyAnchor.wire && !fixedWire && !ReadField<const void*>(device, 0x128))
         ReattachForNativeReel(canopyAnchor);
@@ -1621,14 +1671,18 @@ void ApplyRopeVelocity(Velocity& command)
 bool __fastcall KeepCanopyDuringReel(void* action, void*, const BYTE* character)
 {
     const auto* owner = LocalPlayerOwner();
-    if (owner && character == owner + kCharacterInterfaceOffset && ReadField<BYTE>(owner, 0x47C) &&
-        GetCanopy(character) && InParachute(owner))
+    if (owner && character == owner + kCharacterInterfaceOffset)
     {
-        const auto* actions = ReadField<const void*>(owner, 0x484);
-        const auto* device = actions ? ReadField<const void*>(actions, 0xD0) : nullptr;
-        // The reel action closes the canopy before taking over character movement.
-        if (device && FixedPlayerWire(device, owner))
+        if (!nativeReelIn)
             return false;
+        if (ropeEnabled && ReadField<BYTE>(owner, 0x47C) && GetCanopy(character) && InParachute(owner))
+        {
+            const auto* actions = ReadField<const void*>(owner, 0x484);
+            const auto* device = actions ? ReadField<const void*>(actions, 0xD0) : nullptr;
+            // The reel action closes the canopy before taking over character movement.
+            if (device && FixedPlayerWire(device, owner))
+                return false;
+        }
     }
 
     return reinterpret_cast<ReelAvailable>(image + kReelAvailableRva)(action, character);
@@ -1864,20 +1918,19 @@ void InstallReelGuard(const BYTE* character)
         return;
 
     const auto* owner = LocalPlayerOwner();
-    if (!owner || character != owner + kCharacterInterfaceOffset || !GetCanopy(character) ||
+    if (!owner || character != owner + kCharacterInterfaceOffset || (nativeReelIn && !GetCanopy(character)) ||
         InterlockedCompareExchange(&reelGuardAttempted, 1, 0) != 0)
     {
         return;
     }
 
-    // Leave the reel vtable untouched until the local player is gliding.
     const bool guarded = SwapSlot(kReelAvailableSlotRva, reinterpret_cast<void*>(&KeepCanopyDuringReel),
                                   image + kReelAvailableRva);
-    Log(guarded ? "Canopy reel guard installed on the player glide update.\r\n"
-                : "Canopy reel guard could not install its reel callback.\r\n");
-    if (guarded)
+    Log(guarded ? "Native reel availability callback attached.\r\n"
+                : "Native reel availability callback could not attach.\r\n");
+    if (guarded && nativeReelIn)
         InstallReelHandoff();
-    if (loggingEnabled && !SwapSlot(kWireVtableRva, reinterpret_cast<void*>(&TraceWireDeletion), image + kDeleteWireRva))
+    if (loggingEnabled && ropeEnabled && !SwapSlot(kWireVtableRva, reinterpret_cast<void*>(&TraceWireDeletion), image + kDeleteWireRva))
         Log("Native wire deletion diagnostics could not attach.\r\n");
 }
 
@@ -2092,7 +2145,7 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
         return;
 
     LoadSettings();
-    if (mode == Mode::Native && !loggingEnabled && !ropeEnabled && !wingsuitRequested)
+    if (mode == Mode::Native && !loggingEnabled && !ropeEnabled && !wingsuitRequested && nativeReelIn)
         return;
     image = reinterpret_cast<const BYTE*>(GetModuleHandleW(nullptr));
     if (!image || !SupportedImage())
@@ -2102,6 +2155,7 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
     }
 
     Log(ropeEnabled ? "Parachute rope grappling is enabled.\r\n" : "Parachute rope grappling is disabled.\r\n");
+    Log(nativeReelIn ? "Native Reel In is enabled.\r\n" : "Native Reel In is disabled.\r\n");
     Log(BalancedGlideActive() ? "Balanced free glide is enabled.\r\n" : "Balanced free glide is disabled.\r\n");
     Log("JC2 Parachute Momentum Fix " JC2_FIX_VERSION " waiting for the native player controller.\r\n");
     WatchForLocalPlayer();

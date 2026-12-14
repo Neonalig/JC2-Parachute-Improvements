@@ -1,7 +1,7 @@
 # Install
 
 1. Exit Just Cause 2.
-2. Extract the Wingsuit preview beside `JustCause2.exe` in the Win32 Steam game folder. Install Asset Composition 0.3.0 Preview 4 or newer from its separate ZIP for the Wingsuit Controls page. If you have a tuned parachute INI, add the two Wingsuit sections to your existing file.
+2. Extract the Wingsuit preview beside `JustCause2.exe` in the Win32 Steam game folder. Install Asset Composition 0.3.0 Preview 7 or newer from its separate ZIP for the Wingsuit Controls page. If you have a tuned parachute INI, add the two Wingsuit sections to your existing file.
 3. Start the game with a Win32 ASI loader that calls `InitializeASI`. If an ASI already loads in this install, keep the existing loader.
 4. For diagnostics, set `Logging=1` under `[Momentum]` before starting the game. Check that `JC2ParachuteMomentumFix.log` reports the mode and that the native controller is ready. Logging defaults to off.
 
@@ -9,8 +9,8 @@
 
 With `Logging=1`, the plugin records the native controller callback and the controller and Havok thread IDs.
 
-1. Check **PC Controls > Wingsuit**, then load a save and confirm Rico can move. With logging enabled, look for `Character physics attached through the native Havok state callbacks.`
-2. Jump off a ridge and press E. Dive with W, flare with S, turn with A/D, then use Space to open the chute. Press E again from the chute. Repeat from a fixed grapple.
+1. Check **PC Controls > Wingsuit** for the default bindings, **Accept Changes**, and the close button. Load a save and confirm Rico can move. With logging enabled, look for `Character physics attached through the native Havok state callbacks.`
+2. Jump off a ridge and press E. Dive with W, flare with S, turn with A/D, then use Space to open the chute. Press E again from the chute, then repeat while reeling toward a fixed grapple point. The stock Reel In prompt should stay hidden.
 3. Grapple a fixed point while flying. Pull up around a lip to check crest release. On a second pass tap or hold Ctrl to detach and brake. Confirm walking and vehicle controls still use their usual bindings.
 4. Brush a hillside and then approach a solid wall at moderate speed. Check for a slide or recovery without passing through the surface. Check water entry, death, and entering a vehicle.
 5. Set `Enabled=1` under `[WingsuitBooster]` and restart. Hold E from level ground, use Shift until the boost runs out, and release Shift to recharge. Hold Ctrl and Shift together to check the powered climb.
@@ -29,12 +29,14 @@ Set `Mode` under `[Momentum]` in the INI and restart the game.
 
 Set `RopeGrapple=1` under `[Momentum]` to use the rope pull when the canopy is already open. It applies to fixed world anchors. Leave `RopeGrapple=0` for the stock pull. Restart after changing the INI.
 
+Set `NativeReelIn=1` under `[Momentum]` to restore the stock Reel In prompt and command. If the Reel In and Deploy Wingsuit bindings match, Deploy Wingsuit takes priority in the air. Use a separate Reel In binding to manually reel in while airborne.
+
 With Rope Grapple enabled, `BalancedGlide=1` trades forward speed for lift with the cable detached. A fast launch carries Rico higher than a slow glide. Balanced Glide defaults to on and has no effect when `RopeGrapple=0`. Set `BalancedGlide=0` to use the stock climb with Rope Grapple enabled.
 
 # Test
 
 1. At your usual FPS, grapple across flat ground and open the chute mid-reel. Repeat from the same spot with `/frameratecap=60` in Steam launch options.
-2. With `RopeGrapple=1`, grapple an elevated lip with the canopy open. Pull back on one pass and hold forward on another. Check that pulling back releases near the crest and holding forward keeps reeling toward the anchor. Press your Reel In binding during a longer pull and check that the chute closes and the stock reel takes over.
+2. With `RopeGrapple=1`, grapple an elevated lip with the canopy open. Pull back on one pass and hold forward on another. Check that pulling back releases near the crest and holding forward keeps reeling toward the anchor. With `NativeReelIn=1`, press a separate Reel In binding during a longer pull and check that the chute closes and the stock reel takes over.
 3. With Independent Tether enabled, leave a completed tether attached and repeat the lip test. Check that the completed tether stays attached and can still be released with its own controls. Cut the chute and try a fresh grapple in freefall and again after landing.
 4. With both options enabled, pull up in free glide after a fast launch and after opening the chute at low speed. Check that the fast launch climbs farther and that both climbs taper off.
 5. To report an issue, retry with `Logging=1` and save `JC2ParachuteMomentumFix.log` before restarting. Include the FPS, the action and any other grapple or parachute mods in use. For a missed shot, note roughly how far away the target was and whether the crosshair indicated a valid target.

@@ -49,6 +49,7 @@ constexpr DWORD kStateTokenRva = 0x3F5240;
 constexpr DWORD kReelStartStateRva = 0xD96A5C;
 constexpr DWORD kReelFlightStateRva = 0xD967C4;
 constexpr DWORD kReelToStuntStateRva = 0xD96660;
+constexpr DWORD kStuntReelFlightStateRva = 0xD96F38;
 constexpr DWORD kParachuteToFreefallStateRva = 0xD96DCC;
 constexpr DWORD kAttachWorldAnchorRva = 0x138470;
 constexpr DWORD kDeleteWireRva = 0x16B250;
@@ -547,7 +548,7 @@ void BeginGlideStep()
         glideTimestep = timestep;
 }
 
-void InstallReelGuard(const BYTE* character);
+void InstallReelGuard(const BYTE* character, bool activeWingsuit = false);
 
 void ReadFirstGlideVelocity(void* character, Velocity* velocity)
 {
@@ -1139,12 +1140,14 @@ void FinishWingsuitPhysics(void* context, BYTE* input, Velocity* output, const W
     float carrySpeed = 0.0f;
     if (flightState)
     {
-        if (session.carry)
+        const bool entering = session.carry;
+        if (entering)
         {
             session.glideVelocity = BeginGlide(session.entryVelocity, session.facing);
             session.carry = false;
         }
         const auto incoming = session.glideVelocity;
+        const auto measured = ReadField<Velocity>(input, 0xA0);
         RopeStep rope{};
         if (session.wire && !session.releaseRope)
             rope = ReelRope(session.rope, Subtract(session.anchor, session.position), incoming, dt,
@@ -1153,7 +1156,9 @@ void FinishWingsuitPhysics(void* context, BYTE* input, Velocity* output, const W
 
         auto velocity = StepFlight(session.flight, wingsuitTuning, wingsuitBooster, session.controls,
                                    incoming, session.facing, rope.acceleration, dt);
-        const bool impact = ResolveContact(velocity, session.contact, dt);
+        const bool impact = session.glideElapsed >= 0.12f &&
+            ResolveObservedContact(velocity, incoming, measured, session.contact, dt);
+        session.glideElapsed += dt;
         const bool supported = ReadField<BYTE>(input, 0x41) != 0;
         brakeExit = !impact && BrakedOut(wingsuitTuning, wingsuitBooster, session.flight,
                                         session.controls, velocity, supported);
@@ -1181,7 +1186,7 @@ void FinishWingsuitPhysics(void* context, BYTE* input, Velocity* output, const W
                 if (now >= session.nextFlightTrace || impact || brakeExit)
                 {
                     session.nextFlightTrace = now + 700;
-                    nativeSpeed = HorizontalSpeed(ReadField<Velocity>(input, 0xA0));
+                    nativeSpeed = HorizontalSpeed(measured);
                     carrySpeed = HorizontalSpeed(incoming);
                     traceGlide = true;
                 }
@@ -1387,9 +1392,10 @@ void __fastcall UpdateWingsuit(void* controller)
     const unsigned state = MovementState(owner);
     const auto havokState = observation.state;
     auto* device = ReadField<void*>(actions, 0xD0);
-    const bool reeling = InNativeReel(state);
+    const bool reeling = InNativeReel(state) || state == ReadField<unsigned>(image, kStuntReelFlightStateRva);
     const auto* reelWire = reeling && device ? FixedPlayerWire(device, owner) : nullptr;
-    const bool controlledAir = WingsuitAirState(state) || (reeling && reelWire);
+    const bool controlledAir = WingsuitAirState(state) ||
+        (reeling && (reelWire || wingsuitInput.load() == input));
     const bool canGlide = CanGlide(controlledAir, havokState);
     const bool eligible = canopy || canGlide;
     wingsuitEligibleInput.store(eligible ? input : nullptr);
@@ -1426,10 +1432,10 @@ void __fastcall UpdateWingsuit(void* controller)
     const bool brake = WingKeyDown(input, kBrakeAction, kBrakeKey, VK_LCONTROL);
     const bool chute = Pressed(read(input, kChuteAction)) || Pressed(read(input, 0x92));
     const auto* currentWire = reeling || !device ? reelWire : FixedPlayerWire(device, owner);
-    static thread_local TrackedRope canopyAnchor{};
-    if (canopyAnchor.owner != owner || canopyAnchor.device != device ||
-        GetTickCount64() - canopyAnchor.startedAt > 650)
-        canopyAnchor = {};
+    static thread_local TrackedRope pivotAnchor{};
+    if (pivotAnchor.owner != owner || pivotAnchor.device != device ||
+        GetTickCount64() - pivotAnchor.startedAt > 500)
+        pivotAnchor = {};
     const auto position = ReadField<Velocity>(owner, 0x18C);
     auto facing = ReadField<Velocity>(owner, 0x17C);
     facing.y = 0.0f;
@@ -1463,13 +1469,11 @@ void __fastcall UpdateWingsuit(void* controller)
     impact = session.impact;
     session.impact = false;
     const bool activeBefore = session.active;
-    const bool enteredReel = reeling && !session.reeling;
-    session.reeling = reeling;
 
     if (deployPressed && deployReady && !activeBefore && !chute && eligible)
     {
         cut = canopy;
-        session.deployWindow = 0.55f;
+        session.deployWindow = 1.25f;
         session.entryVelocity = velocity;
         session.carry = true;
     }
@@ -1487,8 +1491,7 @@ void __fastcall UpdateWingsuit(void* controller)
     if (!deploy)
         session.launchHeld = false;
 
-    if (chute || (activeBefore && (canopy || enteredReel ||
-        (!canGlide && session.launchWindow == 0.0f))))
+    if (chute || (activeBefore && (canopy || (!canGlide && session.launchWindow == 0.0f))))
     {
         session.active = false;
         session.deployWindow = 0.0f;
@@ -1502,9 +1505,13 @@ void __fastcall UpdateWingsuit(void* controller)
     started = !activeBefore && session.active;
     folded = activeBefore && !session.active;
     if (started)
+    {
         session.nextFlightTrace = 0;
-    released = currentWire && ((session.wire == currentWire && session.releaseRope) ||
-                            (session.active && brakePressed) || (folded && !chute && !enteredReel));
+        session.glideElapsed = 0.0f;
+    }
+    const bool dropPivot = (session.active && brakePressed) || (folded && !chute) ||
+                           (session.releaseRope && (!currentWire || session.wire == currentWire));
+    released = currentWire && dropPivot;
     session.releaseRope = false;
     const bool active = session.active;
     const auto glideVelocity = session.carry ? BeginGlide(session.entryVelocity, facing) : session.glideVelocity;
@@ -1527,39 +1534,42 @@ void __fastcall UpdateWingsuit(void* controller)
     }
     if (cut || started)
         InstallWingsuitGameplayHooks();
+    if (started)
+        InstallReelGuard(character, true);
     if (deployExpired || started || chute)
         wingsuitCutOwner.store(nullptr);
     if (cut)
-    {
-        canopyAnchor = {};
-        if (currentWire)
-        {
-            const auto* endpoint = ReadField<const void*>(currentWire, 0x24);
-            canopyAnchor.wire = currentWire;
-            canopyAnchor.owner = owner;
-            canopyAnchor.device = device;
-            canopyAnchor.startedAt = GetTickCount64();
-            canopyAnchor.normal = ReadField<Velocity>(endpoint, 0x30);
-            canopyAnchor.surface = ReadField<unsigned>(endpoint, 0x40);
-            reinterpret_cast<ReadAnchor>(image + kReadAnchorRva)(device, &canopyAnchor.anchor);
-        }
         wingsuitCutOwner.store(owner);
-    }
-    if (started && canopyAnchor.wire && !currentWire && device && !ReadField<const void*>(device, 0x128))
-        ReattachForNativeReel(canopyAnchor);
-    if (started || folded || chute)
-        canopyAnchor = {};
+
+    const bool firing = WingKeyDown(input, kGrappleAction, kGrappleKey, VK_RBUTTON);
+    if (chute || dropPivot || firing)
+        pivotAnchor = {};
     if (released && FixedPlayerWire(device, owner) == currentWire)
         reinterpret_cast<ReleaseWire>(image + kReleaseWireRva)(device);
 
-    const auto* wire = active && !released && device ? FixedPlayerWire(device, owner) : nullptr;
+    const BYTE* wire = active && !dropPivot && device ? FixedPlayerWire(device, owner) : nullptr;
+    bool pivotReattached = false;
+    if (active && !wire && pivotAnchor.wire && device && !reeling && !firing &&
+        !ReadField<const void*>(device, 0x128))
+    {
+        wire = ReattachForNativeReel(pivotAnchor);
+        pivotReattached = wire != nullptr;
+        pivotAnchor = {};
+    }
     Velocity anchor{};
-    if (wire)
+    const auto* pivotWire = cut ? currentWire : firing ? nullptr : wire;
+    if (pivotWire)
+    {
         reinterpret_cast<ReadAnchor>(image + kReadAnchorRva)(device, &anchor);
+        const auto* endpoint = ReadField<const void*>(pivotWire, 0x24);
+        pivotAnchor = {nullptr, pivotWire, anchor, ReadField<Velocity>(endpoint, 0x30),
+                       ReadField<unsigned>(endpoint, 0x40), {}, false, owner, device, GetTickCount64(), false, false};
+    }
     const auto contact = active && !canopy ? ProbeWingsuit(owner, position, glideVelocity) : Contact{};
 
     AcquireSRWLockExclusive(&wingsuitLock);
-    if (session.wire != wire || (wire && !SamePoint(session.anchor, anchor)))
+    const bool pivotAttached = wire && session.wire != wire;
+    if ((!pivotReattached && session.wire != wire) || (wire && !SamePoint(session.anchor, anchor)))
         session.rope = {};
     session.wire = wire;
     session.anchor = anchor;
@@ -1571,6 +1581,8 @@ void __fastcall UpdateWingsuit(void* controller)
 
     if (started)
         Log("Wingsuit deployed.\r\n");
+    if (pivotAttached)
+        Log("Wingsuit fixed grapple engaged as a pivot.\r\n");
     if (folded)
         Log("Wingsuit folded.\r\n");
     if (impact)
@@ -1781,18 +1793,19 @@ void ApplyRopeVelocity(Velocity& command)
                ropeStep.velocity.z + step.acceleration.z * glideTimestep};
 }
 
-bool __fastcall KeepCanopyDuringReel(void* action, void*, const BYTE* character)
+bool __fastcall KeepPivotDuringReel(void* action, void*, const BYTE* character)
 {
     const auto* owner = LocalPlayerOwner();
-    if (owner && character == owner + kCharacterInterfaceOffset && InParachute(owner))
+    if (owner && character == owner + kCharacterInterfaceOffset)
     {
-        if (!nativeReelIn)
+        const bool canopy = InParachute(owner);
+        if (canopy && !nativeReelIn)
             return false;
-        if (ropeEnabled && ReadField<BYTE>(owner, 0x47C) && GetCanopy(character))
+        const bool parachutePivot = canopy && ropeEnabled && ReadField<BYTE>(owner, 0x47C) && GetCanopy(character);
+        if (wingsuitInput.load() || parachutePivot)
         {
             const auto* actions = ReadField<const void*>(owner, 0x484);
             const auto* device = actions ? ReadField<const void*>(actions, 0xD0) : nullptr;
-            // The reel action closes the canopy before taking over character movement.
             if (device && FixedPlayerWire(device, owner))
                 return false;
         }
@@ -2025,23 +2038,24 @@ void InstallReelHandoff()
         Log("Native reel handoff could not install its player callback.\r\n");
 }
 
-void InstallReelGuard(const BYTE* character)
+void InstallReelGuard(const BYTE* character, bool activeWingsuit)
 {
     if (InterlockedCompareExchange(&reelGuardAttempted, 0, 0) != 0)
         return;
 
     const auto* owner = LocalPlayerOwner();
-    if (!owner || character != owner + kCharacterInterfaceOffset || (nativeReelIn && !GetCanopy(character)) ||
+    if (!owner || character != owner + kCharacterInterfaceOffset ||
+        (nativeReelIn && !activeWingsuit && !GetCanopy(character)) ||
         InterlockedCompareExchange(&reelGuardAttempted, 1, 0) != 0)
     {
         return;
     }
 
-    const bool guarded = SwapSlot(kReelAvailableSlotRva, reinterpret_cast<void*>(&KeepCanopyDuringReel),
+    const bool guarded = SwapSlot(kReelAvailableSlotRva, reinterpret_cast<void*>(&KeepPivotDuringReel),
                                   image + kReelAvailableRva);
     Log(guarded ? "Native reel availability callback attached.\r\n"
                 : "Native reel availability callback could not attach.\r\n");
-    if (guarded && nativeReelIn)
+    if (guarded && nativeReelIn && ropeEnabled)
         InstallReelHandoff();
     if (loggingEnabled && ropeEnabled && !SwapSlot(kWireVtableRva, reinterpret_cast<void*>(&TraceWireDeletion), image + kDeleteWireRva))
         Log("Native wire deletion diagnostics could not attach.\r\n");

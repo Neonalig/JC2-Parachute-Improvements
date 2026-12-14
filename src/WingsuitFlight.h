@@ -151,4 +151,22 @@ inline bool ResolveContact(Velocity& velocity, Contact contact, float dt)
         velocity = Scale(velocity, 0.55f);
     return hard;
 }
+
+inline bool ResolveObservedContact(Velocity& velocity, Velocity previous, Velocity measured, Contact contact, float dt)
+{
+    const float normalLength = Speed(contact.normal);
+    if (!contact.hit || !(normalLength > 0.8f && normalLength < 1.2f) || !std::isfinite(contact.clearance) ||
+        !(dt > 0.0f) || !std::isfinite(Speed(measured)))
+        return false;
+
+    const auto normal = Scale(contact.normal, 1.0f / normalLength);
+    const float expectedInward = -Dot(previous, normal);
+    const float measuredInward = -Dot(measured, normal);
+    if (expectedInward <= 1.5f || measuredInward >= expectedInward * 0.5f ||
+        contact.clearance > std::max(0.30f, 2.0f * dt * expectedInward))
+        return false;
+
+    contact.clearance = 0.0f;
+    return ResolveContact(velocity, contact, dt);
+}
 }

@@ -60,12 +60,12 @@ struct Session
     Velocity glideVelocity{};
     float deployWindow{};
     float redeployDelay{};
+    float glideElapsed{};
     std::uint64_t nextFlightTrace{};
     float groundHold{};
     float launchWindow{};
     bool active{};
     bool controlledAir{};
-    bool reeling{};
     bool commandReady{};
     bool reportedReady{};
     bool suspended{};

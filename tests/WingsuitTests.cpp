@@ -104,6 +104,16 @@ int main()
                     "Havok airborne states alone must not enable flight during ragdoll.");
     passed &= Check(!CanGlide(true, 0), "Ground physics must stop flight even if the animation has not changed.");
 
+    const Velocity beforeWall{18.0f, -3.0f, 12.0f};
+    const Contact wall{{-1.0f, 0.0f, 0.0f}, 0.05f, true};
+    auto approaching = beforeWall;
+    passed &= Check(!ResolveObservedContact(approaching, beforeWall, beforeWall, wall, dt) &&
+                    approaching.x == beforeWall.x,
+                    "A predicted ray hit should leave the glide active until the native controller loses speed.");
+    auto blocked = beforeWall;
+    passed &= Check(ResolveObservedContact(blocked, beforeWall, {0.0f, -3.0f, 12.0f}, wall, dt) &&
+                    blocked.x == 0.0f && blocked.z > 0.0f,
+                    "An observed hard collision should end flight and retain tangential motion.");
     PhysicsObservation observation;
     observation.Observe(2, 100);
     passed &= Check(!observation.Ready(), "One Havok step should not arm the controller.");

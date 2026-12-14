@@ -27,6 +27,7 @@ struct Tuning
     float maxDive = 70.0f;
     float maxClimb = 30.0f;
     float airBrake = 2.4f;
+    float impactDamage = 1.0f;
 };
 
 struct Booster
@@ -239,28 +240,36 @@ inline bool ResolveContact(Velocity& velocity, Contact contact, float dt)
     if (inward <= allowable)
         return false;
 
-    const bool hard = inward > 7.0f && (normal.y > 0.5f || inward > 0.55f * Speed(velocity));
+    const bool hard = inward > 7.0f && inward > 0.45f * Speed(velocity);
     velocity = Add(velocity, Scale(normal, inward - (hard ? 0.0f : allowable)));
     if (hard)
         velocity = Scale(velocity, 0.55f);
     return hard;
 }
 
-inline bool ResolveObservedContact(Velocity& velocity, Velocity previous, Velocity measured, Contact contact, float dt)
+inline float ObservedImpactSpeed(Velocity previous, Velocity measured, Contact contact, float dt)
 {
     const float normalLength = Speed(contact.normal);
     if (!contact.hit || !(normalLength > 0.8f && normalLength < 1.2f) || !std::isfinite(contact.clearance) ||
-        !(dt > 0.0f) || !std::isfinite(Speed(measured)))
-        return false;
+        !(dt > 0.0f) || !std::isfinite(Speed(measured)) || !std::isfinite(Speed(previous)))
+        return 0.0f;
 
     const auto normal = Scale(contact.normal, 1.0f / normalLength);
     const float expectedInward = -Dot(previous, normal);
     const float measuredInward = -Dot(measured, normal);
     if (expectedInward <= 1.5f || measuredInward >= expectedInward * 0.5f ||
         contact.clearance > std::max(0.30f, 2.0f * dt * expectedInward))
-        return false;
-
-    contact.clearance = 0.0f;
-    return ResolveContact(velocity, contact, dt);
+        return 0.0f;
+    return expectedInward;
 }
+
+inline float ImpactHealth(float current, float before, float maximum, float inward, float scale)
+{
+    if (!(inward > 4.0f && maximum > 0.0f && before > 0.0f && current > 0.0f && scale > 0.0f))
+        return current;
+    // Credit damage already dealt by JC2. Leave lethal hits to native damage handling.
+    const float loss = maximum * (inward - 4.0f) * 0.025f * scale;
+    return std::min(current, std::max(maximum * 0.01f, before - loss));
+}
+
 }

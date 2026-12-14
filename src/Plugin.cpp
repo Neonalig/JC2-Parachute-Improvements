@@ -308,6 +308,7 @@ void LoadWingsuitSettings(const wchar_t* path)
     t.maxDive = WingsuitSetting(path, flight, L"DiveAngle", t.maxDive, 35.0f, 85.0f);
     t.maxClimb = WingsuitSetting(path, flight, L"ClimbAngle", t.maxClimb, 10.0f, 50.0f);
     t.airBrake = WingsuitSetting(path, flight, L"AirBrake", t.airBrake, 0.5f, 6.0f);
+    t.impactDamage = WingsuitSetting(path, flight, L"ImpactDamage", t.impactDamage, 0.0f, 3.0f);
     wingsuitCameraDistance = WingsuitSetting(path, flight, L"CameraDistanceScale", wingsuitCameraDistance, 1.0f, 2.8f);
     auto& b = wingsuitBooster;
     b.acceleration = WingsuitSetting(path, boost, L"Acceleration", b.acceleration, 5.0f, 60.0f);
@@ -1044,6 +1045,51 @@ struct WingRayHit
     BYTE details[0x1C]{};
 };
 
+bool IsWingVegetation(const void* object)
+{
+    if (!object)
+        return false;
+    const auto* type = ReadField<const BYTE*>(object, 0);
+    // Vegetation patches and breakable trees. Solid trunks still block flight.
+    return type == image + 0xB20D78 || type == image + 0xB218A4 || type == image + 0xAC17E4;
+}
+
+bool PlayWingRustle(const Velocity& position, float speed)
+{
+    const auto* sound = ReadField<const void*>(image, 0xEA2B38);
+    if (!sound || ReadField<const void*>(sound, 0) != image + 0xB09E1C)
+        return false;
+    auto* system = ReadField<void*>(sound, 0xD0);
+    const auto module = GetModuleHandleW(L"fmod_event.dll");
+    if (!system || !module)
+        return false;
+
+    using GetEvent = int(WINAPI*)(void*, const char*, unsigned, void**);
+    using GetParam = int(WINAPI*)(void*, const char*, void**);
+    using SetValue = int(WINAPI*)(void*, float);
+    using SetPosition = int(WINAPI*)(void*, const Velocity*, const Velocity*, const Velocity*);
+    using Start = int(WINAPI*)(void*);
+    static const auto get = reinterpret_cast<GetEvent>(GetProcAddress(module, "_FMOD_EventSystem_GetEvent@16"));
+    static const auto param = reinterpret_cast<GetParam>(GetProcAddress(module, "_FMOD_Event_GetParameter@12"));
+    static const auto set = reinterpret_cast<SetValue>(GetProcAddress(module, "_FMOD_EventParameter_SetValue@8"));
+    static const auto place = reinterpret_cast<SetPosition>(GetProcAddress(module, "_FMOD_Event_Set3DAttributes@16"));
+    static const auto start = reinterpret_cast<Start>(GetProcAddress(module, "_FMOD_Event_Start@4"));
+    void* event{};
+    if (!get || !param || !set || !place || !start ||
+        get(system, "Character/Foley/Foliage", 0, &event) != 0 || !event)
+        return false;
+    const auto configure = [&](const char* name, float value) {
+        void* parameter{};
+        if (param(event, name, &parameter) == 0 && parameter)
+            set(parameter, value);
+    };
+    configure("speed", std::min(speed, 15.0f));
+    configure("vegetation", 0.4f);
+    configure("focus", 1.0f);
+    place(event, &position, nullptr, nullptr);
+    return start(event) == 0;
+}
+
 wingsuit::Contact ProbeWingsuit(const BYTE* owner, Velocity position, Velocity velocity)
 {
     using namespace wingsuit;
@@ -1059,6 +1105,7 @@ wingsuit::Contact ProbeWingsuit(const BYTE* owner, Velocity position, Velocity v
     const auto direction = Scale(velocity, 1.0f / speed);
     const auto side = Velocity{direction.z, 0.0f, -direction.x};
     const float distance = std::min(15.0f, 1.0f + speed * 0.12f);
+    bool foliage = false;
     const auto candidate = [&](Velocity offset) -> Contact {
         alignas(16) BYTE collector[0xA0]{};
         init(collector, nullptr, nullptr, nullptr);
@@ -1070,6 +1117,8 @@ wingsuit::Contact ProbeWingsuit(const BYTE* owner, Velocity position, Velocity v
         if (!cast(world, &ray, 0.0f, distance, &hit, collector, 1, 1, collisionGroup) ||
             !(hit.fraction >= 0.0f && hit.fraction < 1.0f))
             return {};
+        if (hit.fraction * distance <= 1.2f && IsWingVegetation(hit.object))
+            foliage = true;
         const float closing = std::max(0.0f, -Dot(direction, hit.normal));
         return {hit.normal, hit.fraction * distance * closing - 0.20f, true};
     };
@@ -1080,6 +1129,15 @@ wingsuit::Contact ProbeWingsuit(const BYTE* owner, Velocity position, Velocity v
         const auto edge = candidate(Add({0.0f, 0.72f, 0.0f}, Scale(side, width)));
         if (edge.hit && (!nearest.hit || edge.clearance < nearest.clearance))
             nearest = edge;
+    }
+    static ULONGLONG nextRustle{};
+    const auto now = GetTickCount64();
+    if (foliage && now >= nextRustle)
+    {
+        nextRustle = now + 400;
+        const bool played = PlayWingRustle(position, speed);
+        if (loggingEnabled)
+            Log(played ? "Wingsuit foliage rustle.\r\n" : "Wingsuit foliage event unavailable.\r\n");
     }
     return nearest;
 }
@@ -1146,6 +1204,15 @@ void FinishWingsuitPhysics(void* context, BYTE* input, Velocity* output, const W
     }
 
     const bool flightState = CanGlide(session.controlledAir, after);
+    const auto measured = ReadField<Velocity>(input, 0xA0);
+    const float impactSpeed = session.glideElapsed >= 0.12f && (flightState || after == 0)
+        ? ObservedImpactSpeed(session.glideVelocity, measured, session.contact, dt) : 0.0f;
+    session.impactCooldown = std::max(0.0f, session.impactCooldown - dt);
+    if (impactSpeed > 4.0f && session.impactCooldown == 0.0f)
+    {
+        session.pendingImpactSpeed = impactSpeed;
+        session.impactCooldown = 0.25f;
+    }
     bool traceGlide = false;
     bool brakeExit = false;
     float nativeSpeed = 0.0f;
@@ -1164,7 +1231,6 @@ void FinishWingsuitPhysics(void* context, BYTE* input, Velocity* output, const W
             session.carry = false;
         }
         const auto incoming = session.glideVelocity;
-        const auto measured = ReadField<Velocity>(input, 0xA0);
         RopeStep rope{};
         if (session.wire && !session.releaseRope)
             rope = ReelSling(session.rope, Subtract(session.anchor, session.position), incoming, dt,
@@ -1173,8 +1239,8 @@ void FinishWingsuitPhysics(void* context, BYTE* input, Velocity* output, const W
 
         auto velocity = StepFlight(session.flight, wingsuitTuning, wingsuitBooster, session.controls,
                                    incoming, session.facing, rope.acceleration, dt);
-        const bool impact = session.glideElapsed >= 0.12f &&
-            ResolveObservedContact(velocity, incoming, measured, session.contact, dt);
+        const bool impact = impactSpeed > 0.0f &&
+            ResolveContact(velocity, {session.contact.normal, 0.0f, true}, dt);
         session.glideElapsed += dt;
         const bool supported = ReadField<BYTE>(input, 0x41) != 0;
         brakeExit = !impact && BrakedOut(wingsuitTuning, wingsuitBooster, session.flight,
@@ -1309,8 +1375,32 @@ void SuspendWingsuit(bool clearOwner)
         ++wingsuitEpoch;
     wingsuitSession.suspended = true;
     wingsuitSession.commandReady = false;
+    wingsuitSession.pendingImpactSpeed = 0.0f;
     wingsuitSession.physics = {};
     ReleaseSRWLockExclusive(&wingsuitLock);
+}
+
+void ApplyImpactDamage(const BYTE* owner, float before, float speed)
+{
+    if (speed <= 0.0f || LocalPlayerOwner() != owner || ReadField<BYTE>(owner, 0x40) ||
+        ReadField<BYTE>(owner, 0x41) || (ReadField<unsigned>(owner, 0x590) & 0x10))
+        return;
+
+    const float health = ReadField<float>(owner, 0xE8);
+    const float maximum = ReadField<float>(owner, 0xE4);
+    const float target = wingsuit::ImpactHealth(health, before, maximum, speed, wingsuitTuning.impactDamage);
+    if (target < health && std::isfinite(target))
+    {
+        using SetHealth = void(__thiscall*)(void*, float, unsigned);
+        reinterpret_cast<SetHealth>(image + 0x3E87A0)(const_cast<BYTE*>(owner), target, 0);
+    }
+    if (loggingEnabled)
+    {
+        char line[180];
+        std::snprintf(line, sizeof(line), "Wingsuit impact %.2f m/s into surface. Health %.2f, native %.2f, final %.2f of %.2f.\r\n",
+                      speed, before, health, ReadField<float>(owner, 0xE8), maximum);
+        Log(line);
+    }
 }
 
 void __fastcall UpdateWingsuit(void* controller)
@@ -1400,12 +1490,16 @@ void __fastcall UpdateWingsuit(void* controller)
     session.suspended = false;
     wingsuitObservedContext.store(context);
     const auto observation = session.physics;
+    const float impactSpeed = session.pendingImpactSpeed;
+    const float beforeImpact = session.healthSample;
+    session.pendingImpactSpeed = 0.0f;
     const bool tracking = session.active || session.deployWindow > 0.0f || session.releaseRope || session.impact;
     session.redeployDelay = std::max(0.0f, session.redeployDelay - dt);
     const bool deployReady = session.redeployDelay == 0.0f;
     const bool reportReady = observation.Ready() && !session.reportedReady;
     session.reportedReady = session.reportedReady || reportReady;
     ReleaseSRWLockExclusive(&wingsuitLock);
+    ApplyImpactDamage(owner, beforeImpact, impactSpeed);
     if (!observation.Ready())
         return;
     if (reportReady)
@@ -1629,6 +1723,7 @@ void __fastcall UpdateWingsuit(void* controller)
     session.wire = wire;
     session.anchor = anchor;
     session.contact = contact;
+    session.healthSample = ReadField<float>(owner, 0xE8);
     session.position = position;
     session.commandReady = session.active;
     wingsuitInput.store(session.active ? input : nullptr);

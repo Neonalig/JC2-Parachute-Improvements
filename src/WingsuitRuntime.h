@@ -94,6 +94,9 @@ struct Session
     float deployWindow{};
     float redeployDelay{};
     float glideElapsed{};
+    float healthSample{};
+    float pendingImpactSpeed{};
+    float impactCooldown{};
     std::uint64_t nextFlightTrace{};
     float groundHold{};
     float launchWindow{};

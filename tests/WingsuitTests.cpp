@@ -236,14 +236,32 @@ int main()
 
     const Velocity beforeWall{18.0f, -3.0f, 12.0f};
     const Contact wall{{-1.0f, 0.0f, 0.0f}, 0.05f, true};
-    auto approaching = beforeWall;
-    passed &= Check(!ResolveObservedContact(approaching, beforeWall, beforeWall, wall, dt) &&
-                    approaching.x == beforeWall.x,
+    passed &= Check(ObservedImpactSpeed(beforeWall, beforeWall, wall, dt) == 0.0f,
                     "A predicted ray hit should leave the glide active until the native controller loses speed.");
     auto blocked = beforeWall;
-    passed &= Check(ResolveObservedContact(blocked, beforeWall, {0.0f, -3.0f, 12.0f}, wall, dt) &&
+    passed &= Check(ObservedImpactSpeed(beforeWall, {0.0f, -3.0f, 12.0f}, wall, dt) == 18.0f &&
+                    ResolveContact(blocked, {wall.normal, 0.0f, true}, dt) &&
                     blocked.x == 0.0f && blocked.z > 0.0f,
                     "An observed hard collision should end flight and retain tangential motion.");
+    const Contact ground{{0.0f, 1.0f, 0.0f}, 0.08f, true};
+    const float diveSpeed = ObservedImpactSpeed({12, -34, 0}, {12, 0, 0}, ground, dt);
+    const float slam = ObservedImpactSpeed({34, 0, 12}, {0, 0, 12}, wall, dt);
+    passed &= Check(diveSpeed == slam && ImpactHealth(100, 100, 100, diveSpeed, 1) == 25,
+                    "Head-on wall and ground impacts at 34 m/s should cost 75% health.");
+    const float clip = ObservedImpactSpeed({6, 0, 40}, {0, 0, 40}, wall, dt);
+    passed &= Check(ImpactHealth(100, 100, 100, clip, 1) == 95 &&
+                    ImpactHealth(100, 100, 100, 4, 1) == 100,
+                    "Only speed into the surface above the graze threshold should cost health.");
+    passed &= Check(ImpactHealth(80, 100, 100, diveSpeed, 1) == 25 &&
+                    ImpactHealth(20, 100, 100, diveSpeed, 1) == 20 &&
+                    ImpactHealth(80, 100, 100, diveSpeed, 0) == 80,
+                    "Credit native damage without healing or overriding the disabled multiplier.");
+    passed &= Check(ImpactHealth(200, 200, 200, 60, 1) == 2 &&
+                    ImpactHealth(0, 200, 200, 60, 1) == 0,
+                    "Extra damage should leave 1% health and never revive a dead player.");
+    Velocity skim{0, -9, 40};
+    passed &= Check(!ResolveContact(skim, {ground.normal, 0, true}, dt) && skim.z == 40,
+                    "Shallow ground contact should preserve forward flight.");
     PhysicsObservation observation;
     observation.Observe(2, 100);
     passed &= Check(!observation.Ready(), "One Havok step should not arm the controller.");

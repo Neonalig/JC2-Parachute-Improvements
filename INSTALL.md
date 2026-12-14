@@ -34,7 +34,11 @@ Set `NativeReelIn=1` under `[Momentum]` to restore the stock Reel In prompt and 
 
 With Rope Grapple enabled, `BalancedGlide=1` trades forward speed for lift with the cable detached. A fast launch carries Rico higher than a slow glide. Balanced Glide defaults to on and has no effect when `RopeGrapple=0`. Set `BalancedGlide=0` to use the stock climb with Rope Grapple enabled.
 
+Set `ImpactDamage` under `[Wingsuit]` from 0 to 3. At 1, each m/s into a surface above 4 costs 2.5% of maximum health. Native damage counts toward the total. Extra damage leaves at least 1% health. Set 0 for native damage only.
+
 # Test
+
+Compare a fast dive into the ground with a head-on wall hit. Skim a wall at a shallow angle and check that flight continues. Brush foliage and listen for a rustle. With logging enabled, check the impact speed and health in the log.
 
 1. At your usual FPS, grapple across flat ground and open the chute mid-reel. Repeat from the same spot with `/frameratecap=60` in Steam launch options.
 2. With `RopeGrapple=1`, grapple an elevated lip with the canopy open. Pull back on one pass and hold forward on another. Check that pulling back releases near the crest and holding forward keeps reeling toward the anchor. With `NativeReelIn=1`, press a separate Reel In binding during a longer pull and check that the chute closes and the stock reel takes over.

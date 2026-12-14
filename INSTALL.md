@@ -1,7 +1,7 @@
 # Install
 
 1. Exit Just Cause 2.
-2. Extract the Wingsuit preview beside `JustCause2.exe` in the Win32 Steam game folder. Install Asset Composition 0.3.0 Preview 8 or newer from its separate ZIP for the Wingsuit Controls page. If you have a tuned parachute INI, add the two Wingsuit sections to your existing file.
+2. Extract Wingsuit 2.1.0 beside `JustCause2.exe` in the Win32 Steam game folder. Install Asset Composition 0.3.0 or newer from its separate ZIP for the Controls page, saved bindings and HUD prompts. If you have a tuned parachute INI, add the two Wingsuit sections to your existing file.
 3. Start the game with a Win32 ASI loader that calls `InitializeASI`. If an ASI already loads in this install, keep the existing loader.
 4. For diagnostics, set `Logging=1` under `[Momentum]` before starting the game. Check that `JC2ParachuteMomentumFix.log` reports the mode and that the native controller is ready. Logging defaults to off.
 
@@ -17,7 +17,7 @@ With `Logging=1`, the plugin records the native controller callback and the cont
 6. Set `Enabled=1` under `[WingsuitBooster]` and restart. Hold E from level ground, use Shift until the boost runs out, and release Shift to recharge. Hold Ctrl and Shift together to check the powered climb.
 7. If a route fails, include the FPS and `JC2ParachuteMomentumFix.log`. For menu issues, include `JC2AssetComposition.log`.
 
-The preview banks Rico's stock skydive pose with the flight direction. Set `CameraDistanceScale` under `[Wingsuit]` to adjust the orbit distance.
+The suit banks Rico's stock skydive pose with the flight direction. Set `CameraDistanceScale` under `[Wingsuit]` to adjust the orbit distance.
 
 # Modes
 

@@ -2,6 +2,7 @@
 #include "Rope.h"
 #include "GlideEnergy.h"
 #include "WingsuitRuntime.h"
+#include <JC2Controls.h>
 
 #include <Windows.h>
 
@@ -61,8 +62,6 @@ constexpr DWORD kDeleteWireRva = 0x16B250;
 constexpr DWORD kInputActionRva = 0x584140;
 constexpr DWORD kInputAmountRva = 0x380730;
 constexpr DWORD kInputSettingsSlotRva = 0xD96074;
-constexpr DWORD kUiManagerSlotRva = 0xD8FC20;
-constexpr DWORD kAssignStringSlotRva = 0x993264;
 constexpr DWORD kGameClockSlotRva = 0xD8FD24;
 constexpr unsigned kMoveForwardAction = 0x1E;
 constexpr unsigned kMoveBackwardAction = 0x1F;
@@ -70,10 +69,10 @@ constexpr unsigned kMoveLeftAction = 0x20;
 constexpr unsigned kMoveRightAction = 0x21;
 constexpr unsigned kChuteAction = 0x47;
 constexpr unsigned kReelInAction = 0x52;
-constexpr unsigned kDeployKey = 4;
-constexpr unsigned kBrakeKey = 53;
-constexpr unsigned kBoostKey = 51;
-constexpr unsigned kGrappleKey = 110;
+constexpr jc2::Control deployControl{wingsuit::kDeployAction, 4, 'E'};
+constexpr jc2::Control brakeControl{wingsuit::kBrakeAction, 53, VK_LCONTROL};
+constexpr jc2::Control boostControl{wingsuit::kBoostAction, 51, VK_LSHIFT};
+constexpr jc2::Control grappleControl{wingsuit::kGrappleAction, 110, VK_RBUTTON};
 constexpr BYTE kPressed = 2;
 constexpr DWORD kWallMovementRva = 0x3EBC20;
 constexpr float kReelHandoffSeconds = 0.9f;
@@ -948,87 +947,27 @@ unsigned WingPhase(const BYTE* action)
     return action ? ReadField<BYTE>(action, 3) & 7u : 0;
 }
 
-unsigned BoundWingKey(unsigned action, unsigned nativeDefault)
+const jc2::ControlsV1* ControlsApi()
 {
-    const auto* devices = ReadField<const void*>(image, kInputSettingsSlotRva);
-    if (!devices)
-        return nativeDefault;
-    const auto begin = ReadField<std::uintptr_t>(devices, 0x16C);
-    const auto end = ReadField<std::uintptr_t>(devices, 0x170);
-    if (begin && end >= begin && (end - begin) % 8 == 0 && end - begin <= 1024 * 8)
-    {
-        for (auto entry = begin; entry < end; entry += 8)
-        {
-            const auto* binding = reinterpret_cast<const void*>(entry);
-            if (ReadField<unsigned>(binding, 0) == action)
-                return ReadField<unsigned>(binding, sizeof(unsigned));
-        }
-    }
-    return nativeDefault;
+    static const auto* api = jc2::GetControls();
+    return api;
 }
 
-bool WingKeyDown(void* input, unsigned action, unsigned nativeDefault, int defaultKey)
+bool WingKeyDown(void* input, jc2::Control control)
 {
+    if (const auto* api = ControlsApi())
+        return api->held(input, control);
+
     const auto read = reinterpret_cast<InputAction>(image + kInputActionRva);
-    const auto phase = WingPhase(read(input, action));
-    return phase == 2 || phase == 3 ||
-        ((GetAsyncKeyState(defaultKey) & 0x8000) && BoundWingKey(action, nativeDefault) == nativeDefault);
-}
-
-void UpdateWingsuitPrompt(bool show)
-{
-    auto* manager = ReadField<BYTE*>(image, kUiManagerSlotRva);
-    if (!manager)
-        return;
-    constexpr unsigned noKey = static_cast<unsigned>(-1);
-    const auto key = show ? BoundWingKey(wingsuit::kDeployAction, kDeployKey) : noKey;
-
-    // The HUD swaps face-button buffers each frame and clears the new write buffer.
-    auto* buttons = manager + 0x1C0;
-    const auto writeBuffer = ReadField<BYTE>(buttons, 0) & 1;
-    using AssignString = void*(__thiscall*)(void*, const char*);
-    const auto assign = ReadField<AssignString>(image, kAssignStringSlotRva);
-    if (!assign)
-        return;
-    constexpr char prompt[] = "Deploy Wingsuit";
-    BYTE* emptyLabel = nullptr;
-    BYTE* emptyKey = nullptr;
-    for (unsigned slot = 0; slot < 6; ++slot)
-    {
-        auto* label = buttons + 0x70 + slot * 0x38 + writeBuffer * 0x1C;
-        auto* keyField = buttons + 0x10 + slot * 8 + writeBuffer * 4;
-        const auto length = ReadField<unsigned>(label, 0x14);
-        const auto capacity = ReadField<unsigned>(label, 0x18);
-        const auto* text = capacity == 15 ? reinterpret_cast<const char*>(label + 4) :
-                           capacity > 15 ? ReadField<const char*>(label, 4) : nullptr;
-        if (!text)
-            continue;
-        if (length == sizeof(prompt) - 1 && std::memcmp(text, prompt, sizeof(prompt) - 1) == 0)
-        {
-            if (key == noKey)
-                assign(label, "-1");
-            std::memcpy(keyField, &key, sizeof(key));
-            return;
-        }
-        if (key != noKey && !emptyLabel && ReadField<unsigned>(keyField, 0) == noKey &&
-            length == 2 && std::memcmp(text, "-1", 2) == 0)
-        {
-            emptyLabel = label;
-            emptyKey = keyField;
-        }
-    }
-    if (emptyLabel)
-    {
-        assign(emptyLabel, prompt);
-        std::memcpy(emptyKey, &key, sizeof(key));
-    }
+    const auto phase = WingPhase(read(input, control.action));
+    return phase == 2 || phase == 3 || (GetAsyncKeyState(control.virtualKey) & 0x8000);
 }
 
 bool ReelInputAllowed(void* input)
 {
     return nativeReelIn && (!wingsuitInstalled || !input ||
         GetCurrentThreadId() != wingsuitControllerThread.load() || FocusedSimulationStep() <= 0.0f ||
-        !WingKeyDown(input, wingsuit::kDeployAction, kDeployKey, 'E'));
+        !WingKeyDown(input, deployControl));
 }
 
 struct WingRay
@@ -1416,7 +1355,7 @@ void __fastcall UpdateWingsuit(void* controller)
         static thread_local bool grappleHeld;
         const auto nativeGrapple = input ? WingPhase(read(input, kGrappleAction)) : 0;
         const bool grappleDown = input && FocusedSimulationStep() > 0.0f &&
-            WingKeyDown(input, kGrappleAction, kGrappleKey, VK_RBUTTON);
+            WingKeyDown(input, grappleControl);
         const unsigned mapped = nativeGrapple >= 2 ? nativeGrapple : grappleDown ? (grappleHeld ? 3u : kPressed) : 0u;
         grappleHeld = grappleDown;
         const OverrideActionPhase grapple(input, 0x51, static_cast<BYTE>(mapped), mapped >= 2);
@@ -1451,6 +1390,8 @@ void __fastcall UpdateWingsuit(void* controller)
             return;
         }
         Log("Traversal callbacks attached on the native player controller thread.\r\n");
+        if (wingsuitRequested && !ControlsApi())
+            Log("Asset Composition 0.3.0 unavailable. Using standalone controls without HUD prompts.\r\n");
         if (!nativeReelIn)
             InstallReelGuard(owner + kCharacterInterfaceOffset);
         if (wingsuitRequested || mode == Mode::GlideCarry || loggingEnabled)
@@ -1522,9 +1463,10 @@ void __fastcall UpdateWingsuit(void* controller)
     const bool eligible = canopy || canGlide;
     wingsuitEligibleInput.store(eligible ? input : nullptr);
 
-    const bool deploy = WingKeyDown(input, kDeployAction, kDeployKey, 'E');
-    const bool boost = wingsuitBooster.enabled && WingKeyDown(input, kBoostAction, kBoostKey, VK_LSHIFT);
-    UpdateWingsuitPrompt(eligible && deployReady && !deploy && !tracking);
+    const bool deploy = WingKeyDown(input, deployControl);
+    const bool boost = wingsuitBooster.enabled && WingKeyDown(input, boostControl);
+    if (eligible && deployReady && !deploy && !tracking && ControlsApi())
+        ControlsApi()->prompt(deployControl, "Deploy Wingsuit");
     if (!deploy && !tracking)
     {
         AcquireSRWLockExclusive(&wingsuitLock);
@@ -1547,11 +1489,11 @@ void __fastcall UpdateWingsuit(void* controller)
     const auto direction = [=](unsigned action, int key) {
         const auto* state = read(input, action);
         const float analog = state ? amount(state) : 0.0f;
-        return analog > 0.0f ? analog : (WingKeyDown(input, action, key - 'A', key) ? 1.0f : 0.0f);
+        return analog > 0.0f ? analog : (WingKeyDown(input, {action, static_cast<unsigned>(key - 'A'), key}) ? 1.0f : 0.0f);
     };
     const auto* settings = ReadField<const void*>(image, kInputSettingsSlotRva);
     const bool inverted = settings && ReadField<DWORD>(settings, 0x8C + 0x26 * sizeof(DWORD)) != 0;
-    const bool brake = WingKeyDown(input, kBrakeAction, kBrakeKey, VK_LCONTROL);
+    const bool brake = WingKeyDown(input, brakeControl);
     const bool chute = Pressed(read(input, kChuteAction)) || Pressed(read(input, 0x92));
     const auto* currentWire = reeling || !device ? reelWire : FixedPlayerWire(device, owner);
     static thread_local TrackedRope pivotAnchor{};
@@ -1682,7 +1624,7 @@ void __fastcall UpdateWingsuit(void* controller)
         }
     }
 
-    const bool firing = WingKeyDown(input, kGrappleAction, kGrappleKey, VK_RBUTTON);
+    const bool firing = WingKeyDown(input, grappleControl);
     if (chute || dropPivot || firing)
         pivotAnchor = {};
     if (released && FixedPlayerWire(device, owner) == currentWire)

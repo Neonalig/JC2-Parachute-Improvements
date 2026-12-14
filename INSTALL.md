@@ -1,9 +1,20 @@
 # Install
 
 1. Exit Just Cause 2.
-2. Copy `JC2ParachuteMomentumFix.asi` and `JC2ParachuteMomentumFix.ini` next to `JustCause2.exe`.
+2. Extract the preview into the Win32 Steam game folder. Place both ASIs beside `JustCause2.exe`. Keep `wingsuit.jc2mod.json` under `JC2AssetComposition/mods/`. If you have a tuned parachute INI, add the two Wingsuit sections from the preview to your existing file.
 3. Start the game with a Win32 ASI loader that calls `InitializeASI`. If an ASI already loads in this install, keep the existing loader.
 4. For diagnostics, set `Logging=1` under `[Momentum]` before starting the game. Check that `JC2ParachuteMomentumFix.log` reports the mode and that hooks installed. Logging defaults to off.
+
+# Wingsuit Test
+
+1. Open PC Controls, then Wingsuit. Check Deploy Wingsuit, Air Brake, Wingsuit Boost, and Wingsuit Grapple. If an existing profile shows blank new bindings, assign them in Controls or use Restore Defaults to load the composed keyboard map.
+2. Jump off a ridge and press E. Dive with W, flare with S, turn with A/D, then use Space to open the chute. Press E again from the chute. Repeat from a fixed grapple.
+3. Grapple a fixed point with RMB while flying. Pull up around a lip to check crest release. On a second pass tap or hold Ctrl to detach and brake. Confirm walking and vehicle controls still use their usual bindings.
+4. Brush a hillside and then approach a solid wall at moderate speed. Check for a slide or recovery without passing through the surface. Check water entry, death, and entering a vehicle.
+5. Set `Enabled=1` under `[WingsuitBooster]` and restart. Hold E from level ground, use Shift until the boost runs out, and release Shift to recharge. Hold Ctrl and Shift together to check the powered climb.
+6. If a route fails, include the FPS and `JC2ParachuteMomentumFix.log`. For menu issues, include `JC2AssetComposition.log`.
+
+The preview reuses Rico's stock skydive animations and has no separate suit mesh. Launch and collision feel need in-game testing.
 
 # Modes
 
@@ -26,4 +37,4 @@ With Rope Grapple enabled, `BalancedGlide=1` trades forward speed for lift with 
 4. With both options enabled, pull up in free glide after a fast launch and after opening the chute at low speed. Check that the fast launch climbs farther and that both climbs taper off.
 5. To report an issue, retry with `Logging=1` and save `JC2ParachuteMomentumFix.log` before restarting. Include the FPS, the action and any other grapple or parachute mods in use. For a missed shot, note roughly how far away the target was and whether the crosshair indicated a valid target.
 
-To uninstall, exit the game and remove `JC2ParachuteMomentumFix.asi` and `JC2ParachuteMomentumFix.ini`.
+To disable wingsuit flight, set `[Wingsuit] Enabled=0`. Remove `JC2AssetComposition/mods/wingsuit.jc2mod.json` to remove the Controls page. To uninstall the full parachute mod, remove its ASI and INI. Other mods may still use Asset Composition.

@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "id": "jc2.wingsuit",
+  "contributions": [
+    {
+      "asset": "gui/frontend.blz",
+      "schema": "jc2.frontend.controls/1",
+      "operations": [
+        {"op": "add-page", "page": "WINGSUIT", "label": "Wingsuit"},
+        {"op": "insert-row", "action": "SIDESTEP_LEFT_GAIN_LOF", "label": "Deploy Wingsuit", "page": "WINGSUIT"},
+        {"op": "insert-row", "action": "SIDESTEP_LEFT_BREAK_LOF", "label": "Air Brake", "page": "WINGSUIT"},
+        {"op": "insert-row", "action": "SIDESTEP_RIGHT_GAIN_LOF", "label": "Wingsuit Boost", "page": "WINGSUIT"},
+        {"op": "insert-row", "action": "SIDESTEP_RIGHT_BREAK_LOF", "label": "Wingsuit Grapple", "page": "WINGSUIT"}
+      ]
+    },
+    {
+      "asset": "settings/keymap_keyboard.bin",
+      "schema": "jc2.keymap.keyboard/1",
+      "operations": [
+        {"op": "add-context-default", "action": "SIDESTEP_LEFT_GAIN_LOF", "key": "E", "record": 1520038560},
+        {"op": "add-context-default", "action": "SIDESTEP_LEFT_BREAK_LOF", "key": "LCONTROL", "record": 1520038561},
+        {"op": "add-context-default", "action": "SIDESTEP_RIGHT_GAIN_LOF", "key": "LSHIFT", "record": 1520038562},
+        {"op": "add-context-default", "action": "SIDESTEP_RIGHT_BREAK_LOF", "key": "MOUSE2", "record": 1520038563}
+      ]
+    }
+  ]
+}

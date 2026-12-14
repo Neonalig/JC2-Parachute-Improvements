@@ -10,6 +10,19 @@ JC2 can consume a glide command before the controller submits another. On those 
 
 The fix works per physics step and requires no FPS cap. Set `Logging=1` in the INI to record the launch and the first 1.5 seconds of glide.
 
+## Wingsuit
+
+Press E in the air to deploy. W dives, S flares, and A/D turn. Ctrl brakes and releases a live grapple, Shift boosts when enabled, RMB grapples in the wingsuit, and Space opens the parachute. The included Asset Composition update adds a Wingsuit page under PC Controls.
+
+The suit carries launch speed into flight and applies lift, drag, and rope tension on Havok steps. A dive builds speed, a flare trades speed for height, and a fixed grapple uses the same reeling and crest-release solver as the parachute. Shallow hits lose inward velocity. A hard hit folds the suit and gives control back to JC2 at reduced speed.
+
+The preview uses JC2's skydive pose, pitch and turn blends, and landing animations. The booster adds hold-E takeoff, limited thrust, recharge, and a climb when brake and boost are held together. Set `[WingsuitBooster] Enabled=1` to opt in. Both forms have tuning settings in `JC2ParachuteMomentumFix.ini`.
+
+## Flight references
+
+- JC3 uses distinct deploy, steer, brake, grapple and boost controls. Its Bavarium suit adds a held deploy launch, sustained thrust and tighter braking turns. The installed character data also defines separate standard and powered wingsuit camera references. [JC3 Controls](https://www.shortcutposters.com/games/just-cause-3/), [Sky Fortress FAQ](https://steamcommunity.com/app/225540/discussions/0/405693392930748967/)
+- JC4 emphasizes grapple launches, dives to regain speed, and quick parachute transitions. The Skystriker adds limited, rechargeable thrust. The preview approximates these behaviors with tunable JC2 flight forces. [Square Enix wingsuit guide](https://www.square-enix-games.com/en_GB/news/just-cause-4-wingsuit-tips), [Skystriker reference](https://justcause.fandom.com/wiki/Wingsuit)
+
 See [installation and test steps](INSTALL.md).
 
 ## Build

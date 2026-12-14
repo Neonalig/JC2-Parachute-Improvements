@@ -12,7 +12,7 @@ The fix works per physics step and requires no FPS cap. Set `Logging=1` in the I
 
 ## Wingsuit
 
-Press E in the air to deploy. W dives, S flares, and A/D turn. Ctrl brakes and releases a live grapple, Shift boosts when enabled, RMB grapples in the wingsuit, and Space opens the parachute. The included Asset Composition update adds a Wingsuit page under PC Controls.
+Press E in the air to deploy. W dives, S flares, and A/D turn. Ctrl brakes and releases a live grapple, Shift boosts when enabled, RMB grapples in the wingsuit, and Space opens the parachute. The separate Asset Composition preview adds a Wingsuit page under PC Controls.
 
 The suit carries launch speed into flight and applies lift, drag, and rope tension on Havok steps. A dive builds speed, a flare trades speed for height, and a fixed grapple uses the same reeling and crest-release solver as the parachute. Shallow hits lose inward velocity. A hard hit folds the suit and gives control back to JC2 at reduced speed.
 

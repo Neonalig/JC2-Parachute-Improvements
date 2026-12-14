@@ -1,7 +1,7 @@
 # Install
 
 1. Exit Just Cause 2.
-2. Extract the preview into the Win32 Steam game folder. Place both ASIs beside `JustCause2.exe`. Keep `wingsuit.jc2mod.json` under `JC2AssetComposition/mods/`. If you have a tuned parachute INI, add the two Wingsuit sections from the preview to your existing file.
+2. Extract the Wingsuit preview and the separate Asset Composition preview into the Win32 Steam game folder. Place both ASIs beside `JustCause2.exe`. Keep `wingsuit.jc2mod.json` under `JC2AssetComposition/mods/`. If you have a tuned parachute INI, add the two Wingsuit sections to your existing file.
 3. Start the game with a Win32 ASI loader that calls `InitializeASI`. If an ASI already loads in this install, keep the existing loader.
 4. For diagnostics, set `Logging=1` under `[Momentum]` before starting the game. Check that `JC2ParachuteMomentumFix.log` reports the mode and that hooks installed. Logging defaults to off.
 

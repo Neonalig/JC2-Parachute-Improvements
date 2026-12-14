@@ -961,14 +961,13 @@ bool WingKeyDown(void* input, unsigned action, unsigned nativeDefault, int defau
         ((GetAsyncKeyState(defaultKey) & 0x8000) && BoundWingKey(action, nativeDefault) == nativeDefault);
 }
 
-void ShowWingsuitPrompt()
+void UpdateWingsuitPrompt(bool show)
 {
     auto* manager = ReadField<BYTE*>(image, kUiManagerSlotRva);
     if (!manager)
         return;
-    const auto key = BoundWingKey(wingsuit::kDeployAction, kDeployKey);
-    if (key == static_cast<unsigned>(-1))
-        return;
+    constexpr unsigned noKey = static_cast<unsigned>(-1);
+    const auto key = show ? BoundWingKey(wingsuit::kDeployAction, kDeployKey) : noKey;
 
     // The HUD swaps face-button buffers each frame and clears the new write buffer.
     auto* buttons = manager + 0x1C0;
@@ -991,8 +990,13 @@ void ShowWingsuitPrompt()
         if (!text)
             continue;
         if (length == sizeof(prompt) - 1 && std::memcmp(text, prompt, sizeof(prompt) - 1) == 0)
+        {
+            if (key == noKey)
+                assign(label, "-1");
+            std::memcpy(keyField, &key, sizeof(key));
             return;
-        if (!emptyLabel && ReadField<unsigned>(keyField, 0) == static_cast<unsigned>(-1) &&
+        }
+        if (key != noKey && !emptyLabel && ReadField<unsigned>(keyField, 0) == noKey &&
             length == 2 && std::memcmp(text, "-1", 2) == 0)
         {
             emptyLabel = label;
@@ -1054,13 +1058,13 @@ wingsuit::Contact ProbeWingsuit(const BYTE* owner, Velocity position, Velocity v
             !(hit.fraction >= 0.0f && hit.fraction < 1.0f))
             return {};
         const float closing = std::max(0.0f, -Dot(direction, hit.normal));
-        return {hit.normal, hit.fraction * distance * closing - 0.45f, true};
+        return {hit.normal, hit.fraction * distance * closing - 0.20f, true};
     };
 
     Contact nearest = candidate({0.0f, 0.9f, 0.0f});
     for (const float width : {-0.45f, 0.45f})
     {
-        const auto edge = candidate(Add({0.0f, 0.45f, 0.0f}, Scale(side, width)));
+        const auto edge = candidate(Add({0.0f, 0.72f, 0.0f}, Scale(side, width)));
         if (edge.hit && (!nearest.hit || edge.clearance < nearest.clearance))
             nearest = edge;
     }
@@ -1122,24 +1126,25 @@ void FinishWingsuitPhysics(void* context, BYTE* input, Velocity* output, const W
     {
         const float speed = std::max(8.0f, HorizontalSpeed(*output));
         *output = {session.facing.x * speed, 12.0f, session.facing.z * speed};
+        session.glideVelocity = *output;
         session.launched = true;
         ReleaseSRWLockExclusive(&wingsuitLock);
         return;
     }
 
     const bool flightState = CanGlide(session.controlledAir, after);
-    bool firstGlideStep = false;
-    float entrySpeed = 0.0f;
+    bool traceGlide = false;
+    bool brakeExit = false;
+    float nativeSpeed = 0.0f;
+    float carrySpeed = 0.0f;
     if (flightState)
     {
-        auto incoming = ReadField<Velocity>(input, 0xA0);
         if (session.carry)
         {
-            UseHorizontalSample(incoming, session.entryVelocity);
-            entrySpeed = HorizontalSpeed(incoming);
-            firstGlideStep = true;
+            session.glideVelocity = BeginGlide(session.entryVelocity, session.facing);
             session.carry = false;
         }
+        const auto incoming = session.glideVelocity;
         RopeStep rope{};
         if (session.wire && !session.releaseRope)
             rope = ReelRope(session.rope, Subtract(session.anchor, session.position), incoming, dt,
@@ -1149,19 +1154,38 @@ void FinishWingsuitPhysics(void* context, BYTE* input, Velocity* output, const W
         auto velocity = StepFlight(session.flight, wingsuitTuning, wingsuitBooster, session.controls,
                                    incoming, session.facing, rope.acceleration, dt);
         const bool impact = ResolveContact(velocity, session.contact, dt);
-        if (impact || !std::isfinite(Speed(velocity)))
+        const bool supported = ReadField<BYTE>(input, 0x41) != 0;
+        brakeExit = !impact && BrakedOut(wingsuitTuning, wingsuitBooster, session.flight,
+                                        session.controls, velocity, supported);
+        const bool finite = std::isfinite(Speed(velocity));
+        if (impact || brakeExit || !finite)
         {
             session.active = false;
             session.impact = impact;
+            session.redeployDelay = 0.75f;
             session.releaseRope = session.wire != nullptr;
             wingsuitInput.store(nullptr);
         }
-        if (std::isfinite(Speed(velocity)))
+        if (finite)
         {
+            if (supported && brakeExit)
+                velocity.y = std::max(0.0f, velocity.y);
             if (session.contact.hit)
                 session.contact.clearance += dt * std::min(0.0f, Dot(velocity, session.contact.normal));
             session.position = Add(session.position, Scale(velocity, dt));
+            session.glideVelocity = velocity;
             *output = velocity;
+            if (loggingEnabled)
+            {
+                const auto now = GetTickCount64();
+                if (now >= session.nextFlightTrace || impact || brakeExit)
+                {
+                    session.nextFlightTrace = now + 700;
+                    nativeSpeed = HorizontalSpeed(ReadField<Velocity>(input, 0xA0));
+                    carrySpeed = HorizontalSpeed(incoming);
+                    traceGlide = true;
+                }
+            }
         }
     }
     else if (session.launchWindow <= 0.0f)
@@ -1172,14 +1196,16 @@ void FinishWingsuitPhysics(void* context, BYTE* input, Velocity* output, const W
     }
     ReleaseSRWLockExclusive(&wingsuitLock);
 
-    if (firstGlideStep && loggingEnabled)
+    if (traceGlide)
     {
-        char line[150];
+        char line[160];
         std::snprintf(line, sizeof(line),
-                      "First wingsuit glide step. Havok %u, entry horizontal %.2f, output horizontal %.2f, vertical %.2f.\r\n",
-                      after, entrySpeed, HorizontalSpeed(*output), output->y);
+                      "Wingsuit glide. Havok %u, measured horizontal %.2f, carried %.2f, output %.2f, vertical %.2f.\r\n",
+                      after, nativeSpeed, carrySpeed, HorizontalSpeed(*output), output->y);
         Log(line);
     }
+    if (brakeExit)
+        Log("Wingsuit folded after braking below flight speed.\r\n");
 }
 
 struct HavokStateCallbacks
@@ -1342,6 +1368,8 @@ void __fastcall UpdateWingsuit(void* controller)
     wingsuitObservedContext.store(context);
     const auto observation = session.physics;
     const bool tracking = session.active || session.deployWindow > 0.0f || session.releaseRope || session.impact;
+    session.redeployDelay = std::max(0.0f, session.redeployDelay - dt);
+    const bool deployReady = session.redeployDelay == 0.0f;
     const bool reportReady = observation.Ready() && !session.reportedReady;
     session.reportedReady = session.reportedReady || reportReady;
     ReleaseSRWLockExclusive(&wingsuitLock);
@@ -1368,8 +1396,7 @@ void __fastcall UpdateWingsuit(void* controller)
 
     const bool deploy = WingKeyDown(input, kDeployAction, kDeployKey, 'E');
     const bool boost = wingsuitBooster.enabled && WingKeyDown(input, kBoostAction, kBoostKey, VK_LSHIFT);
-    if (eligible && !deploy && !tracking)
-        ShowWingsuitPrompt();
+    UpdateWingsuitPrompt(eligible && deployReady && !deploy && !tracking);
     if (!deploy && !tracking)
     {
         AcquireSRWLockExclusive(&wingsuitLock);
@@ -1436,27 +1463,31 @@ void __fastcall UpdateWingsuit(void* controller)
     impact = session.impact;
     session.impact = false;
     const bool activeBefore = session.active;
+    const bool enteredReel = reeling && !session.reeling;
+    session.reeling = reeling;
 
-    if (deployPressed && !activeBefore && !chute && eligible)
+    if (deployPressed && deployReady && !activeBefore && !chute && eligible)
     {
         cut = canopy;
         session.deployWindow = 0.55f;
         session.entryVelocity = velocity;
         session.carry = true;
     }
-    if (!activeBefore && deploy && wingsuitBooster.enabled && session.groundHold >= 0.35f &&
+    if (!activeBefore && deploy && deployReady && wingsuitBooster.enabled && session.groundHold >= 0.35f &&
         !session.launchHeld && session.flight.charge >= 0.2f && !canopy && !chute)
     {
         session.launchWindow = 0.55f;
         session.launchHeld = true;
         session.launched = false;
+        session.carry = false;
+        session.glideVelocity = velocity;
         session.flight.charge = std::max(0.0f, session.flight.charge - 0.18f);
         session.active = true;
     }
     if (!deploy)
         session.launchHeld = false;
 
-    if (chute || (activeBefore && (deployPressed || canopy ||
+    if (chute || (activeBefore && (canopy || enteredReel ||
         (!canGlide && session.launchWindow == 0.0f))))
     {
         session.active = false;
@@ -1470,10 +1501,13 @@ void __fastcall UpdateWingsuit(void* controller)
     }
     started = !activeBefore && session.active;
     folded = activeBefore && !session.active;
+    if (started)
+        session.nextFlightTrace = 0;
     released = currentWire && ((session.wire == currentWire && session.releaseRope) ||
-                            (session.active && brakePressed) || (folded && !chute));
+                            (session.active && brakePressed) || (folded && !chute && !enteredReel));
     session.releaseRope = false;
     const bool active = session.active;
+    const auto glideVelocity = session.carry ? BeginGlide(session.entryVelocity, facing) : session.glideVelocity;
     if (!active && wingsuitBooster.enabled && !boost)
     {
         session.flight.charge = std::min(1.0f, session.flight.charge + dt / wingsuitBooster.recharge);
@@ -1482,7 +1516,7 @@ void __fastcall UpdateWingsuit(void* controller)
     }
     ReleaseSRWLockExclusive(&wingsuitLock);
 
-    if (deployPressed || deployExpired)
+    if ((deployPressed && !activeBefore) || deployExpired)
     {
         char line[160];
         std::snprintf(line, sizeof(line),
@@ -1522,7 +1556,7 @@ void __fastcall UpdateWingsuit(void* controller)
     Velocity anchor{};
     if (wire)
         reinterpret_cast<ReadAnchor>(image + kReadAnchorRva)(device, &anchor);
-    const auto contact = active && !canopy ? ProbeWingsuit(owner, position, velocity) : Contact{};
+    const auto contact = active && !canopy ? ProbeWingsuit(owner, position, glideVelocity) : Contact{};
 
     AcquireSRWLockExclusive(&wingsuitLock);
     if (session.wire != wire || (wire && !SamePoint(session.anchor, anchor)))

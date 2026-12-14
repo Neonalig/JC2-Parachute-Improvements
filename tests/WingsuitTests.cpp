@@ -39,6 +39,34 @@ int main()
     passed &= Check(Speed(Subtract(dive, Fly({-1.0f, 0.0f, false, false}, 2.0f, 144))) < 0.4f,
                     "Pitch and speed should remain consistent across simulation step sizes.");
 
+    constexpr Velocity facing{0.0f, 0.0f, 1.0f};
+    const auto fromChute = BeginGlide({0.0f, -5.0f, 24.0f}, facing);
+    const auto fromFall = BeginGlide({0.0f, -24.0f, 0.0f}, facing);
+    passed &= Check(std::abs(fromChute.z - 24.0f) < 0.01f, "A shallow chute transfer should carry its forward speed.");
+    passed &= Check(fromFall.z >= 11.9f && std::abs(Speed(fromFall) - 24.0f) < 0.01f,
+                    "Deploying in a steep fall should redirect existing speed into forward travel.");
+    passed &= Check(Speed(BeginGlide({}, facing)) == 0.0f, "Deploying at rest should not grant free speed.");
+
+    Flight stall;
+    Flight fast;
+    const auto slowTurn = StepFlight(stall, {}, {}, {0.0f, 1.0f}, {0.0f, 0.0f, 6.0f}, facing, {}, dt);
+    const auto fastTurn = StepFlight(fast, {}, {}, {0.0f, 1.0f}, {0.0f, 0.0f, 24.0f}, facing, {}, dt);
+    passed &= Check(slowTurn.y < 0.0f && std::atan2(slowTurn.x, slowTurn.z) < std::atan2(fastTurn.x, fastTurn.z) * 0.3f,
+                    "Low airspeed should reduce steering and lower the nose to recover speed.");
+
+    Flight braking;
+    const Controls airBrake{0.0f, 0.0f, true, false};
+    auto braked = fromChute;
+    for (int frame = 0; frame < 90; ++frame)
+        braked = StepFlight(braking, {}, {}, airBrake, braked, facing, {}, dt);
+    passed &= Check(!BrakedOut({}, {}, braking, airBrake, fromChute, false) &&
+                    BrakedOut({}, {}, braking, airBrake, braked, false) &&
+                    !BrakedOut({}, {}, braking, {}, braked, false),
+                    "Air brake should end the glide only once speed is lost.");
+    passed &= Check(BrakedOut({}, {}, braking, airBrake, {0.0f, 0.0f, 7.0f}, true) &&
+                    !BrakedOut({}, {}, braking, airBrake, {0.0f, 0.0f, 7.0f}, false),
+                    "Braking on a supporting surface should allow a walk-out before a midair stall.");
+
     const Velocity start{0.0f, -4.0f, 32.0f};
     Flight normal;
     const auto disabled = StepFlight(normal, {}, {}, {0.0f, 0.0f, false, true}, start, {}, {}, dt);

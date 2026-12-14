@@ -48,6 +48,26 @@ inline Velocity Subtract(Velocity a, Velocity b) { return Add(a, Scale(b, -1.0f)
 inline float Dot(Velocity a, Velocity b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
 inline float Speed(Velocity v) { return std::hypot(v.x, v.y, v.z); }
 
+inline Velocity BeginGlide(Velocity incoming, Velocity facing)
+{
+    const float speed = Speed(incoming);
+    if (!std::isfinite(speed) || speed < 0.1f)
+        return {};
+    const float horizontal = HorizontalSpeed(incoming);
+    const auto direction = horizontal > 0.7f ? Scale(incoming, 1.0f / horizontal) : facing;
+    const float pitch = std::clamp(std::atan2(incoming.y, horizontal), -60.0f * kRadians, 25.0f * kRadians);
+    const float forward = speed * std::cos(pitch);
+    return {direction.x * forward, speed * std::sin(pitch), direction.z * forward};
+}
+
+inline bool BrakedOut(const Tuning& tuning, const Booster& booster, const Flight& flight,
+                      Controls controls, Velocity velocity, bool supported)
+{
+    const bool thrust = booster.enabled && controls.boost && !flight.empty;
+    const float exitSpeed = tuning.stallSpeed * (supported ? 0.55f : 0.4f);
+    return controls.brake && !thrust && Speed(velocity) < exitSpeed;
+}
+
 inline float Approach(float value, float target, float delta)
 {
     return value + std::clamp(target - value, -delta, delta);
@@ -78,13 +98,15 @@ inline Velocity StepFlight(Flight& flight, const Tuning& tuning, const Booster& 
     float speed = Speed(incoming);
     const float authority = std::clamp(std::max(speed, thrust) / tuning.stallSpeed, 0.0f, 1.0f);
     const float yaw = (horizontal > 0.7f ? std::atan2(incoming.x, incoming.z) : std::atan2(facing.x, facing.z)) +
-                      controls.yaw * tuning.turnRate * kRadians * authority * dt * (controls.brake ? 1.6f : 1.0f);
+                      controls.yaw * tuning.turnRate * kRadians * authority * authority * dt *
+                      (controls.brake ? 1.6f : 1.0f);
     const float glide = std::atan(1.0f / tuning.glideRatio);
     const float dive = tuning.maxDive * kRadians;
     const float climb = tuning.maxClimb * kRadians;
     const float input = std::clamp(controls.pitch, -1.0f, 1.0f);
     float target = -glide + input * (input >= 0.0f ? climb + glide : dive - glide);
-    target = -dive + (target + dive) * authority;
+    const float stallPitch = -std::min(dive, 40.0f * kRadians);
+    target = stallPitch + (target - stallPitch) * authority;
     if (thrust > 0.0f && controls.brake)
         target = 70.0f * kRadians;
     else if (controls.brake)

@@ -2,6 +2,8 @@
 
 #include "WingsuitFlight.h"
 
+#include <cstdint>
+
 namespace wingsuit
 {
 constexpr unsigned kDeployAction = 0x7D;
@@ -54,12 +56,16 @@ struct Session
     Velocity facing;
     Velocity anchor;
     Velocity position;
-    Velocity entryVelocity;
+    Velocity entryVelocity{};
+    Velocity glideVelocity{};
     float deployWindow{};
+    float redeployDelay{};
+    std::uint64_t nextFlightTrace{};
     float groundHold{};
     float launchWindow{};
     bool active{};
     bool controlledAir{};
+    bool reeling{};
     bool commandReady{};
     bool reportedReady{};
     bool suspended{};

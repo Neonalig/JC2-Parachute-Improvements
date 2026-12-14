@@ -34,7 +34,7 @@ int main()
     const auto brake = Fly({0.0f, 0.6f, true, false}, 0.5f, 60);
     bool passed = Check(dive.y < glide.y && Speed(dive) > Speed(glide), "Diving should trade altitude for speed.");
     passed &= Check(climb.y > 0.0f && Speed(climb) < Speed(glide), "A flare should trade speed for altitude.");
-    passed &= Check(turn.x > 0.0f && std::atan2(brake.x, brake.z) > std::atan2(turn.x, turn.z) &&
+    passed &= Check(turn.x < 0.0f && std::atan2(brake.x, brake.z) < std::atan2(turn.x, turn.z) &&
                     Speed(brake) < Speed(turn), "Air braking should slow flight and tighten turns.");
     passed &= Check(Speed(Subtract(dive, Fly({-1.0f, 0.0f, false, false}, 2.0f, 144))) < 0.4f,
                     "Pitch and speed should remain consistent across simulation step sizes.");
@@ -57,7 +57,7 @@ int main()
     Flight fast;
     const auto slowTurn = StepFlight(stall, {}, {}, {0.0f, 1.0f}, {0.0f, 0.0f, 6.0f}, facing, {}, dt);
     const auto fastTurn = StepFlight(fast, {}, {}, {0.0f, 1.0f}, {0.0f, 0.0f, 24.0f}, facing, {}, dt);
-    passed &= Check(slowTurn.y < 0.0f && std::atan2(slowTurn.x, slowTurn.z) < std::atan2(fastTurn.x, fastTurn.z) * 0.3f,
+    passed &= Check(slowTurn.y < 0.0f && std::abs(slowTurn.x) < std::abs(fastTurn.x) * 0.3f,
                     "Low airspeed should reduce steering and lower the nose to recover speed.");
 
     Flight stationary;
@@ -74,25 +74,63 @@ int main()
     passed &= Check(climbing.y <= 0.0f, "A slow unpowered glide must not climb on pitch input alone.");
 
     RopeState chuteLine;
-    RopeState flightLine;
+    Sling flightLine;
     const Velocity elevatedAnchor{0.0f, 14.0f, 23.0f};
     const Velocity approach{0.0f, -3.0f, 18.0f};
     const auto chutePull = ReelRope(chuteLine, elevatedAnchor, approach, dt);
-    const auto wingPull = ReelRope(flightLine, elevatedAnchor, approach, dt, 0.0f, kWingsuitRope);
+    const auto wingPull = ReelSling(flightLine, elevatedAnchor, approach, dt);
     passed &= Check(wingPull.valid && wingPull.acceleration.z > chutePull.acceleration.z + 8.0f &&
                     wingPull.acceleration.y > 3.0f,
                     "A newly taut wingsuit grapple should pull forward and upward at glide speed.");
 
-    Flight corner;
-    auto aroundCorner = Velocity{0.0f, -2.0f, 30.0f};
-    const auto firstTurn = StepFlight(corner, {}, {}, {0.0f, 1.0f}, aroundCorner, facing, {52.0f}, dt);
-    passed &= Check(std::atan2(firstTurn.x, firstTurn.z) < 2.0f * kRadians,
-                    "A fixed pull should bend the flight path over time.");
-    for (int step = 0; step < 82; ++step)
-        aroundCorner = StepFlight(corner, {}, {}, {0.0f, 1.0f}, aroundCorner, facing, {25.0f}, dt);
-    passed &= Check(std::atan2(aroundCorner.x, aroundCorner.z) > 80.0f * kRadians &&
-                    HorizontalSpeed(aroundCorner) > 30.0f,
-                    "Banking with a sideways grapple should carry speed around a corner.");
+    const auto transfer = ChuteEntry({0.0f, -5.0f, 22.0f}, {1.0f, 0.0f, 0.0f});
+    passed &= Check(transfer.x == 22.0f && transfer.z == 0.0f && transfer.y == -5.0f,
+                    "A chute cut should use the heading at deployment even while drifting sideways.");
+
+    for (const int rate : {30, 60, 160})
+    {
+        const float step = 1.0f / static_cast<float>(rate);
+        Flight flareTurn;
+        Velocity heading{0.0f, 3.32f, -23.25f};
+        float angle = 0.0f;
+        float leftBank = 0.0f;
+        for (int frame = 0; frame < 12 * rate; ++frame)
+        {
+            const auto previous = heading;
+            heading = StepFlight(flareTurn, {}, {}, {1.0f, -1.0f}, heading, facing, {}, step);
+            angle += std::atan2(previous.z * heading.x - previous.x * heading.z,
+                                previous.x * heading.x + previous.z * heading.z);
+            leftBank = std::min(leftBank, flareTurn.bank);
+        }
+        passed &= Check(leftBank < -20.0f * kRadians && std::abs(flareTurn.bank) < 1.0f * kRadians &&
+                        angle > 30.0f * kRadians && angle < 120.0f * kRadians,
+                        "Holding back and left should bank left and lose turn authority during the flare.");
+
+        for (const auto target : {Velocity{-34.4f, -29.38f, -34.35f}, Velocity{45.0f, 0.0f, 0.0f}})
+        {
+            Sling sling;
+            Flight pass;
+            auto offset = target;
+            Velocity travel{3.8f, -3.83f, 12.3f};
+            bool released = false;
+            for (int frame = 0; frame < 3 * rate; ++frame)
+            {
+                const auto reel = ReelSling(sling, offset, travel, step);
+                if (reel.release)
+                {
+                    released = true;
+                    break;
+                }
+                travel = StepFlight(pass, {}, {}, {}, travel, facing, reel.acceleration, step);
+                offset = Subtract(offset, Scale(travel, step));
+            }
+            std::printf("%d Hz, anchor %.1f m, release %.1f m, exit %.1f m/s, heading change %.1f deg in flare.\n",
+                        rate, Speed(target), Speed(offset), Speed(travel), angle / kRadians);
+            passed &= Check(released && Speed(offset) < Speed(target) * 0.55f && Speed(travel) > 20.0f &&
+                            Dot(target, travel) > 0.0f,
+                            "A side or rear grapple should close distance and release with exit speed.");
+        }
+    }
 
     Flight braking;
     const Controls airBrake{0.0f, 0.0f, true, false};

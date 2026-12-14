@@ -50,7 +50,7 @@ struct Session
     const void* wire{};
     Flight flight;
     PhysicsObservation physics;
-    RopeState rope;
+    Sling rope;
     Controls controls;
     Contact contact;
     Velocity facing;

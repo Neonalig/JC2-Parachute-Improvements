@@ -234,6 +234,7 @@ CheckCondition nextWingForwardFan;
 CheckCondition nextWingAboveWater;
 
 void InstallWingsuitPose();
+void ApplyWingsuitPose(const BYTE* owner);
 void InstallWingsuitGameplayHooks();
 bool InstallCharacterPhysics();
 bool Install();
@@ -1151,6 +1152,8 @@ void FinishWingsuitPhysics(void* context, BYTE* input, Velocity* output, const W
     float carrySpeed = 0.0f;
     float steer = 0.0f;
     float ropePull = 0.0f;
+    float bankDegrees = 0.0f;
+    float anchorDistance = 0.0f;
     if (flightState)
     {
         const bool entering = session.carry;
@@ -1163,8 +1166,8 @@ void FinishWingsuitPhysics(void* context, BYTE* input, Velocity* output, const W
         const auto measured = ReadField<Velocity>(input, 0xA0);
         RopeStep rope{};
         if (session.wire && !session.releaseRope)
-            rope = ReelRope(session.rope, Subtract(session.anchor, session.position), incoming, dt,
-                            -session.controls.pitch, kWingsuitRope);
+            rope = ReelSling(session.rope, Subtract(session.anchor, session.position), incoming, dt,
+                             session.controls.pitch);
         session.releaseRope = session.releaseRope || rope.release;
 
         auto velocity = StepFlight(session.flight, wingsuitTuning, wingsuitBooster, session.controls,
@@ -1206,6 +1209,8 @@ void FinishWingsuitPhysics(void* context, BYTE* input, Velocity* output, const W
                     carrySpeed = HorizontalSpeed(incoming);
                     steer = session.controls.yaw;
                     ropePull = Speed(rope.acceleration);
+                    bankDegrees = session.flight.bank / kRadians;
+                    anchorDistance = session.wire ? Speed(Subtract(session.anchor, session.position)) : 0.0f;
                     traceGlide = true;
                 }
             }
@@ -1224,9 +1229,9 @@ void FinishWingsuitPhysics(void* context, BYTE* input, Velocity* output, const W
         char line[220];
         std::snprintf(line, sizeof(line),
                       "Wingsuit glide. Havok %u, measured %.2f, carried %.2f, horizontal %.2f, vertical %.2f, "
-                      "heading %.1f, steer %.2f, rope pull %.2f.\r\n",
+                      "heading %.1f, steer %.2f, bank %.1f, rope pull %.2f, anchor %.1f m.\r\n",
                       after, nativeSpeed, carrySpeed, HorizontalSpeed(*output), output->y,
-                      std::atan2(output->x, output->z) / kRadians, steer, ropePull);
+                      std::atan2(output->x, output->z) / kRadians, steer, bankDegrees, ropePull, anchorDistance);
         Log(line);
     }
     if (brakeExit)
@@ -1460,7 +1465,7 @@ void __fastcall UpdateWingsuit(void* controller)
     auto facing = ReadField<Velocity>(owner, 0x17C);
     facing.y = 0.0f;
     const float heading = HorizontalSpeed(facing);
-    facing = heading > 0.1f && heading < 2.0f ? Scale(facing, 1.0f / heading) : Velocity{0, 0, 1};
+    facing = heading > 0.1f && heading < 2.0f ? Scale(facing, -1.0f / heading) : Velocity{0, 0, -1};
     Velocity velocity{};
     reinterpret_cast<ReadVelocity>(image + kReadVelocityRva)(const_cast<BYTE*>(character), &velocity);
 
@@ -1497,7 +1502,7 @@ void __fastcall UpdateWingsuit(void* controller)
     {
         cut = canopy;
         session.deployWindow = 1.25f;
-        session.entryVelocity = velocity;
+        session.entryVelocity = cut ? ChuteEntry(velocity, session.facing) : velocity;
         session.carry = true;
     }
     if (!activeBefore && deploy && deployReady && wingsuitBooster.enabled && session.groundHold >= 0.35f &&
@@ -1567,7 +1572,16 @@ void __fastcall UpdateWingsuit(void* controller)
     if (deployExpired || started || chute)
         wingsuitCutOwner.store(nullptr);
     if (cut)
+    {
         wingsuitCutOwner.store(owner);
+        if (loggingEnabled)
+        {
+            char line[160];
+            std::snprintf(line, sizeof(line), "Chute cut. Facing %.1f, travel %.1f.\r\n",
+                          std::atan2(facing.x, facing.z) / kRadians, std::atan2(velocity.x, velocity.z) / kRadians);
+            Log(line);
+        }
+    }
 
     const bool firing = WingKeyDown(input, kGrappleAction, kGrappleKey, VK_RBUTTON);
     if (chute || dropPivot || firing)
@@ -1598,7 +1612,7 @@ void __fastcall UpdateWingsuit(void* controller)
 
     AcquireSRWLockExclusive(&wingsuitLock);
     const bool pivotAttached = wire && session.wire != wire;
-    if ((!pivotReattached && session.wire != wire) || (wire && !SamePoint(session.anchor, anchor)))
+    if (!pivotReattached && session.wire != wire)
         session.rope = {};
     session.wire = wire;
     session.anchor = anchor;
@@ -1608,8 +1622,15 @@ void __fastcall UpdateWingsuit(void* controller)
     wingsuitInput.store(session.active ? input : nullptr);
     ReleaseSRWLockExclusive(&wingsuitLock);
 
-    if (started)
-        Log("Wingsuit deployed.\r\n");
+    if (active && !canopy)
+        ApplyWingsuitPose(owner);
+    if (started && loggingEnabled)
+    {
+        char line[160];
+        std::snprintf(line, sizeof(line), "Wingsuit deployed. Heading %.1f, speed %.2f m/s, movement %08X.\r\n",
+                      std::atan2(glideVelocity.x, glideVelocity.z) / kRadians, Speed(glideVelocity), state);
+        Log(line);
+    }
     if (pivotAttached)
         Log("Wingsuit fixed grapple engaged as a pivot.\r\n");
     if (folded)
@@ -2036,11 +2057,19 @@ void __fastcall UpdateWingsuitSkyDive(void* controller, void*, const void* playe
     if (LocalPlayerOwner() != owner || InParachute(owner) || !WingsuitAirState(MovementState(owner)))
         return;
 
+    ApplyWingsuitPose(owner);
+    if (wingsuitInput.load() && std::isfinite(wingsuit::Speed(measured)))
+        reinterpret_cast<WriteVelocity>(image + kWriteVelocityRva)(controlled, &measured);
+}
+
+void ApplyWingsuitPose(const BYTE* owner)
+{
     AcquireSRWLockShared(&wingsuitLock);
     const auto& session = wingsuitSession;
     const bool active = session.owner == owner && session.active && session.commandReady && !session.suspended;
-    const auto velocity = session.glideVelocity;
-    const auto heading = std::atan2(session.facing.x, session.facing.z);
+    const auto velocity = session.carry ? wingsuit::BeginGlide(session.entryVelocity, session.facing) :
+                                          session.glideVelocity;
+    const auto heading = std::atan2(-session.facing.x, -session.facing.z);
     const auto bank = session.flight.bank;
     ReleaseSRWLockShared(&wingsuitLock);
     if (!active || !std::isfinite(wingsuit::Speed(velocity)))
@@ -2048,13 +2077,10 @@ void __fastcall UpdateWingsuitSkyDive(void* controller, void*, const void* playe
 
     auto pose = ReadField<AirBasis>(owner, 0x15C);
     const float pitch = 0.30f * std::atan2(velocity.y, std::max(1.0f, HorizontalSpeed(velocity)));
-    SetAirBasis(pose, heading, pitch, bank);
+    SetAirBasis(pose, heading, -pitch, bank);
+    auto* controlled = const_cast<BYTE*>(owner + kCharacterInterfaceOffset);
     using SubmitPose = void(__thiscall*)(void*, const AirBasis*, bool);
     reinterpret_cast<SubmitPose>(image + kSubmitAirPoseRva)(controlled, &pose, true);
-
-    // Keep the native contact result and leave steering velocity to the Havok flight step.
-    if (std::isfinite(wingsuit::Speed(measured)))
-        reinterpret_cast<WriteVelocity>(image + kWriteVelocityRva)(controlled, &measured);
 }
 
 void __fastcall UpdateWingsuitCamera(void* camera, void*, void* frame)

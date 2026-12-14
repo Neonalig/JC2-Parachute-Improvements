@@ -14,7 +14,7 @@ The fix works per physics step and requires no FPS cap. Set `Logging=1` in the I
 
 Press E in the air to deploy. W dives, S flares, and A/D turn. Ctrl brakes and releases a live grapple, Shift boosts when enabled, RMB grapples in the wingsuit, and Space opens the parachute. The separate Asset Composition preview adds a Wingsuit page under PC Controls.
 
-The suit carries launch speed into flight and applies lift, drag, and rope tension on Havok steps. A dive builds speed, a flare trades speed for height, and a fixed grapple uses the same reeling and crest-release solver as the parachute. Shallow hits lose inward velocity. A hard hit folds the suit and gives control back to JC2 at reduced speed.
+The suit carries launch speed into flight and applies lift, drag, and rope tension on Havok steps. A dive builds speed, a flare trades speed for height, and a fixed grapple pulls Rico toward the anchor and releases on the pass or at the end of the reel. Shallow hits lose inward velocity. A hard hit folds the suit and gives control back to JC2 at reduced speed.
 
 The preview uses JC2's skydive pose, pitch and turn blends, and landing animations. The booster adds hold-E takeoff, limited thrust, recharge, and a climb when brake and boost are held together. Set `[WingsuitBooster] Enabled=1` to opt in. Both forms have tuning settings in `JC2ParachuteMomentumFix.ini`.
 

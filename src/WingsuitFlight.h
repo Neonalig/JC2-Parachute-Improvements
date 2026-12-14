@@ -7,7 +7,13 @@ namespace wingsuit
 constexpr float kGravity = 9.81f;
 constexpr float kRadians = 0.0174532925f;
 constexpr float kMaxBank = 43.0f * kRadians;
-constexpr RopeTuning kWingsuitRope{36.0f, 0.8f, 40.0f, 52.0f};
+
+struct Sling
+{
+    float remaining{};
+    bool closing{};
+    bool aligned{};
+};
 
 struct Tuning
 {
@@ -51,6 +57,46 @@ inline Velocity Subtract(Velocity a, Velocity b) { return Add(a, Scale(b, -1.0f)
 inline float Dot(Velocity a, Velocity b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
 inline float Speed(Velocity v) { return std::hypot(v.x, v.y, v.z); }
 
+inline Velocity ChuteEntry(Velocity velocity, Velocity facing)
+{
+    const float speed = HorizontalSpeed(velocity);
+    return {facing.x * speed, velocity.y, facing.z * speed};
+}
+
+// A reel has one stroke. Pass the anchor with the acquired velocity even on a wide miss.
+inline RopeStep ReelSling(Sling& sling, Velocity offset, Velocity velocity, float dt, float pitchInput = 0.0f)
+{
+    constexpr float reelSpeed = 36.0f;
+    const float distance = Speed(offset);
+    if (!std::isfinite(distance) || distance <= 3.0f)
+        return {{}, true, true};
+
+    const auto axis = Scale(offset, 1.0f / distance);
+    const float inward = Dot(axis, velocity);
+    if (sling.remaining == 0.0f)
+        sling.remaining = distance / reelSpeed + 0.35f;
+    sling.remaining -= dt;
+    const float horizontal = HorizontalSpeed(velocity);
+    const float along = axis.x * velocity.x + axis.z * velocity.z;
+    const bool passed = sling.aligned && along <= 0.0f && HorizontalSpeed(axis) > 0.1f;
+    sling.aligned = sling.aligned || along > 2.0f;
+    const bool crest = pitchInput > 0.18f && velocity.y > 0.0f && offset.y <= 0.0f;
+    if (sling.remaining <= 0.0f || (sling.closing && (inward <= 0.0f || passed || crest)))
+        return {{}, true, true};
+    sling.closing = sling.closing || inward > 2.0f;
+
+    // Reduce sideways drift while drawing in. Leave room to steer past the attachment.
+    const auto lateral = Subtract(velocity, Scale(axis, inward));
+    const float pull = std::clamp((reelSpeed - inward) * 3.0f, 0.0f, 52.0f);
+    auto acceleration = Subtract(Scale(axis, pull), Scale(lateral, 1.2f));
+    const float alignment = std::clamp(along / std::max(horizontal, 1.0f), 0.0f, 1.0f);
+    const float forward = alignment * std::clamp(reelSpeed + 8.0f - horizontal, 0.0f, 10.0f);
+    acceleration.x += forward * velocity.x / std::max(horizontal, 1.0f);
+    acceleration.z += forward * velocity.z / std::max(horizontal, 1.0f);
+    acceleration.y += alignment * kGravity * std::clamp(1.0f + pitchInput, 0.0f, 2.0f);
+    return {Scale(acceleration, std::min(1.0f, 64.0f / std::max(1.0f, Speed(acceleration)))), false, true};
+}
+
 inline Velocity BeginGlide(Velocity incoming, Velocity facing)
 {
     const float speed = Speed(incoming);
@@ -79,10 +125,11 @@ inline float Approach(float value, float target, float delta)
     return value + std::clamp(target - value, -delta, delta);
 }
 
-inline float SteeringAuthority(float speed, float stallSpeed)
+inline float SteeringAuthority(float speed, float stallSpeed, float flare)
 {
-    const float start = stallSpeed * 0.35f;
-    return std::clamp((speed - start) / (stallSpeed - start), 0.0f, 1.0f);
+    const float start = stallSpeed * (0.35f + 0.50f * flare);
+    const float full = stallSpeed * (1.0f + 0.20f * flare);
+    return std::clamp((speed - start) / (full - start), 0.0f, 1.0f);
 }
 
 inline Velocity StepFlight(Flight& flight, const Tuning& tuning, const Booster& booster, Controls controls,
@@ -109,14 +156,20 @@ inline Velocity StepFlight(Flight& flight, const Tuning& tuning, const Booster& 
     const float horizontal = HorizontalSpeed(incoming);
     float speed = Speed(incoming);
     const float authority = std::clamp(std::max(speed, thrust) / tuning.stallSpeed, 0.0f, 1.0f);
-    const float steering = SteeringAuthority(horizontal, tuning.stallSpeed);
-    const float bankTarget = std::clamp(controls.yaw, -1.0f, 1.0f) * kMaxBank * steering;
-    flight.bank = Approach(flight.bank, bankTarget, 165.0f * kRadians * dt);
+    const float flare = std::clamp(controls.pitch, 0.0f, 1.0f);
+    const float steering = SteeringAuthority(horizontal, tuning.stallSpeed, flare);
+    const float sidePull = (incoming.x * ropeAcceleration.z - incoming.z * ropeAcceleration.x) /
+                           std::max(horizontal, 1.0f);
+    const float bankInput = std::clamp(controls.yaw + sidePull / 52.0f, -1.0f, 1.0f);
+    const float bankTarget = bankInput * kMaxBank * steering;
+    const float bankStep = (bankTarget - flight.bank) * (1.0f - std::exp(-8.0f * dt));
+    flight.bank = Approach(flight.bank, flight.bank + bankStep, 110.0f * kRadians * dt);
     const float turnLimit = tuning.turnRate * kRadians;
-    const float speedFactor = std::clamp(tuning.stallSpeed * 1.6f / std::max(horizontal, 1.0f), 0.4f, 1.0f);
-    const float bankTurn = turnLimit * (flight.bank / kMaxBank) * speedFactor * steering;
+    const float lateralLift = 1.35f * kGravity * std::tan(flight.bank) * steering;
+    const float bankTurn = std::clamp(lateralLift / std::max(1.0f, horizontal), -turnLimit, turnLimit);
     const float track = horizontal > 0.7f ? std::atan2(incoming.x, incoming.z) : std::atan2(facing.x, facing.z);
-    const float yaw = track + bankTurn * dt;
+    // JC2 looks down local -Z. Positive yaw turns toward the left wing.
+    const float yaw = track - bankTurn * dt;
     const float glide = std::atan(1.0f / tuning.glideRatio);
     const float dive = tuning.maxDive * kRadians;
     const float climbReserve = std::clamp((horizontal - tuning.stallSpeed) / (tuning.stallSpeed * 1.15f), 0.0f, 1.0f);
@@ -134,23 +187,15 @@ inline Velocity StepFlight(Flight& flight, const Tuning& tuning, const Booster& 
 
     // Gravity returns speed in a dive and takes speed in a climb. Drag grows with airspeed.
     const float drag = kGravity * std::sin(glide) * std::pow(speed / (0.48f * tuning.maxSpeed), 2.0f);
+    const float inducedDrag = std::abs(lateralLift) * 0.17f + flare * speed * 0.07f;
     const float brake = controls.brake && thrust == 0.0f ? speed * tuning.airBrake : 0.0f;
-    speed = std::max(0.0f, speed + (thrust - kGravity * std::sin(pitch) - drag - brake) * dt);
+    speed = std::max(0.0f, speed + (thrust - kGravity * std::sin(pitch) - drag - inducedDrag - brake) * dt);
     const float plane = speed * std::cos(pitch);
     const float climbLimit = horizontal * std::tan(climb);
     const float vertical = thrust > 0.0f ? speed * std::sin(pitch) :
                            std::min(speed * std::sin(pitch), std::max(climbLimit, incoming.y - kGravity * dt));
     const Velocity velocity{plane * std::sin(yaw), vertical, plane * std::cos(yaw)};
-    auto pulled = Add(velocity, Scale(ropeAcceleration, dt));
-    const float pulledPlane = HorizontalSpeed(pulled);
-    if (horizontal > 0.7f && pulledPlane > 0.7f)
-    {
-        const float delta = std::remainder(std::atan2(pulled.x, pulled.z) - track, 360.0f * kRadians);
-        const float limit = turnLimit * dt;
-        const float heading = track + std::clamp(delta, -limit, limit);
-        pulled.x = pulledPlane * std::sin(heading);
-        pulled.z = pulledPlane * std::cos(heading);
-    }
+    const auto pulled = Add(velocity, Scale(ropeAcceleration, dt));
     const float cap = booster.enabled ? std::max(tuning.maxSpeed, booster.maxSpeed) : tuning.maxSpeed;
     const float pulledSpeed = Speed(pulled);
     return pulledSpeed > cap ? Scale(pulled, cap / pulledSpeed) : pulled;

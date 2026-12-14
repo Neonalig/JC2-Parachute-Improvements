@@ -1589,7 +1589,14 @@ void __fastcall UpdateWingsuit(void* controller)
     if (chute || dropPivot || firing)
         pivotAnchor = {};
     if (released && FixedPlayerWire(device, owner) == currentWire)
-        reinterpret_cast<ReleaseWire>(image + kReleaseWireRva)(device);
+    {
+        using ReleasePivot = bool(__cdecl*)(const void*, void*, const void*);
+        const auto tether = active ? GetModuleHandleW(L"JC2IndependentTether.asi") : nullptr;
+        const auto release = tether
+            ? reinterpret_cast<ReleasePivot>(GetProcAddress(tether, "JC2ReleasePivotKeepingPose")) : nullptr;
+        if (!release || !release(owner, device, currentWire))
+            reinterpret_cast<ReleaseWire>(image + kReleaseWireRva)(device);
+    }
 
     const BYTE* wire = active && !dropPivot && device ? FixedPlayerWire(device, owner) : nullptr;
     bool pivotReattached = false;
@@ -2121,8 +2128,9 @@ void __fastcall UpdateWingsuitCamera(void* camera, void*, void* frame)
         saved.heading = std::atan2(-rightZ, rightX);
         saved.height = height;
         saved.pitch = ReadField<float>(camera, 8);
-        saved.yaw = ReadField<float>(camera, 0x0C);
+        saved.Turn(ReadField<float>(camera, 0x0C));
     }
+    saved.Turn(ReadField<float>(frame, 0x84));
     const float elapsed = static_cast<float>(now - saved.updated);
     const float lag = (saved.height - height) * std::exp(-elapsed / 95.0f);
     saved.height = height + std::clamp(lag, -1.1f, 1.1f);
@@ -2147,7 +2155,11 @@ void __fastcall UpdateWingsuitCamera(void* camera, void*, void* frame)
     float original[std::size(springFields)];
     auto* cameraBytes = static_cast<BYTE*>(camera);
     std::memcpy(cameraBytes + 8, &orbit.pitch, sizeof(float));
-    std::memcpy(cameraBytes + 0x0C, &orbit.yaw, sizeof(float));
+    // Horizontal look is already in both world bases. Keep the native relative angle centered.
+    const float lookYaw = ReadField<float>(frame, 0x84);
+    constexpr float centered = 0.0f;
+    std::memcpy(cameraBytes + 0x0C, &centered, sizeof(float));
+    std::memcpy(frameBytes + 0x84, &centered, sizeof(float));
     for (size_t i = 0; i < std::size(springFields); ++i)
     {
         original[i] = ReadField<float>(camera, springFields[i]);
@@ -2158,14 +2170,11 @@ void __fastcall UpdateWingsuitCamera(void* camera, void*, void* frame)
     for (size_t i = 0; i < std::size(springFields); ++i)
         std::memcpy(cameraBytes + springFields[i], &original[i], sizeof(original[i]));
 
+    std::memcpy(frameBytes + 0x84, &lookYaw, sizeof(float));
     const float pitch = ReadField<float>(camera, 8);
-    const float yaw = ReadField<float>(camera, 0x0C);
     AcquireSRWLockExclusive(&wingsuitLock);
-    if (saved.updated == now && std::isfinite(pitch) && std::isfinite(yaw))
-    {
+    if (saved.updated == now && std::isfinite(pitch))
         saved.pitch = pitch;
-        saved.yaw = yaw;
-    }
     ReleaseSRWLockExclusive(&wingsuitLock);
 }
 

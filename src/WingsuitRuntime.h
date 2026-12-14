@@ -49,7 +49,12 @@ struct Orbit
     float heading{};
     float height{};
     float pitch{};
-    float yaw{};
+
+    void Turn(float delta)
+    {
+        if (std::isfinite(delta))
+            heading = std::remainder(heading + delta, 360.0f * kRadians);
+    }
 };
 
 struct Session

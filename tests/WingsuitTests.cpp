@@ -161,6 +161,20 @@ int main()
         }
     }
 
+    for (float direction : {-1.0f, 1.0f})
+    {
+        Orbit orbit;
+        orbit.heading = direction * 175.0f * kRadians;
+        for (int i = 0; i < 900; ++i)
+        {
+            const float before = orbit.heading;
+            orbit.Turn(direction * kRadians);
+            const float delta = std::remainder(orbit.heading - before, 360.0f * kRadians);
+            passed &= Check(std::abs(delta - direction * kRadians) < 0.00001f,
+                            "Free look should cross the yaw boundary continuously in either direction.");
+        }
+    }
+
     Flight braking;
     const Controls airBrake{0.0f, 0.0f, true, false};
     auto braked = fromChute;

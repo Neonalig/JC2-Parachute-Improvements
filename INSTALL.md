@@ -1,17 +1,17 @@
 # Install
 
 1. Exit Just Cause 2.
-2. Extract the Wingsuit preview and the separate Asset Composition preview into the Win32 Steam game folder. Place both ASIs beside `JustCause2.exe`. Keep `wingsuit.jc2mod.json` under `JC2AssetComposition/mods/`. If you have a tuned parachute INI, add the two Wingsuit sections to your existing file.
+2. Place `JC2ParachuteMomentumFix.asi` beside `JustCause2.exe` in the Win32 Steam game folder. If you have a tuned parachute INI, add the two Wingsuit sections to your existing file. Keep your current Asset Composition install.
 3. Start the game with a Win32 ASI loader that calls `InitializeASI`. If an ASI already loads in this install, keep the existing loader.
 4. For diagnostics, set `Logging=1` under `[Momentum]` before starting the game. Check that `JC2ParachuteMomentumFix.log` reports the mode and that hooks installed. Logging defaults to off.
 
 # Wingsuit Test
 
-For the save-load preview, keep the existing composer and leave the Wingsuit manifest disabled. Load a save and wait for the world to finish loading before pressing E. Use JC2's usual Grapple binding for this test. With `Logging=1`, the plugin records the controller and Havok thread IDs when ready and when the suit first deploys.
+Leave the Wingsuit Controls manifest disabled during this test. Use JC2's usual Grapple binding. With `Logging=1`, the plugin records activation and the controller and Havok thread IDs.
 
-1. Open PC Controls, then Wingsuit. Check Deploy Wingsuit, Air Brake, Wingsuit Boost, and Wingsuit Grapple. If an existing profile shows blank new bindings, assign them in Controls or use Restore Defaults to load the composed keyboard map.
+1. Load a save. Once Rico can move, press F10 to arm the wingsuit. If activation is deferred, wait a moment and press F10 again.
 2. Jump off a ridge and press E. Dive with W, flare with S, turn with A/D, then use Space to open the chute. Press E again from the chute. Repeat from a fixed grapple.
-3. Grapple a fixed point with RMB while flying. Pull up around a lip to check crest release. On a second pass tap or hold Ctrl to detach and brake. Confirm walking and vehicle controls still use their usual bindings.
+3. Grapple a fixed point while flying. Pull up around a lip to check crest release. On a second pass tap or hold Ctrl to detach and brake. Confirm walking and vehicle controls still use their usual bindings.
 4. Brush a hillside and then approach a solid wall at moderate speed. Check for a slide or recovery without passing through the surface. Check water entry, death, and entering a vehicle.
 5. Set `Enabled=1` under `[WingsuitBooster]` and restart. Hold E from level ground, use Shift until the boost runs out, and release Shift to recharge. Hold Ctrl and Shift together to check the powered climb.
 6. If a route fails, include the FPS and `JC2ParachuteMomentumFix.log`. For menu issues, include `JC2AssetComposition.log`.

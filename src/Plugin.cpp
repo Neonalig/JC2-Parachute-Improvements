@@ -33,9 +33,10 @@ constexpr DWORD kAnimatedParachuteVtableRva = 0xAB4224;
 constexpr DWORD kCanopyCloseSlotRva = kAnimatedParachuteVtableRva + 0x1C;
 constexpr DWORD kCanopyCloseRva = 0x1A7230;
 constexpr DWORD kCanopyCloseNowRva = 0x349000;
+constexpr DWORD kCanopyGlideSlotRva = 0xAC24C4;
+constexpr DWORD kCanopyGlideRva = 0x1A9950;
 constexpr DWORD kFlyingState = 4;
 constexpr DWORD kReadAnchorRva = 0x278000;
-constexpr DWORD kCopyVectorRva = 0x01F780;
 constexpr DWORD kReleaseWireRva = 0x3504B0;
 constexpr DWORD kReelAvailableSlotRva = 0xAC7844;
 constexpr DWORD kReelAvailableRva = 0x1C2DF0;
@@ -78,8 +79,8 @@ using ReadTimestep = float(__thiscall*)(void*, bool);
 using NormalizeVelocity = Velocity*(__thiscall*)(Velocity*);
 using UpdateCharacterState = void(__thiscall*)(void*, const BYTE*, Velocity*);
 using CloseCanopy = void(__thiscall*)(void*);
+using CanopyGlide = void(__thiscall*)(void*, const void*, void*);
 using ReadAnchor = Velocity*(__thiscall*)(void*, Velocity*);
-using CopyVector = Velocity*(__thiscall*)(Velocity*, Velocity*, const Velocity*);
 using ReleaseWire = void(__thiscall*)(void*);
 using ReelAvailable = bool(__thiscall*)(void*, const BYTE*);
 using PlayerAim = void(__thiscall*)(void*);
@@ -177,12 +178,9 @@ SRWLOCK physicsTraceLock = SRWLOCK_INIT;
 PhysicsTrace physicsTrace{};
 const BYTE* image;
 std::uintptr_t detachEntry;
-std::uintptr_t readVelocityEntry;
 std::uintptr_t writeVelocityEntry;
-std::uintptr_t readTimestepEntry;
 std::uintptr_t inputActionEntry;
 std::uintptr_t readAnchorEntry;
-std::uintptr_t copyVectorEntry;
 std::uintptr_t normalizeVelocityEntry;
 std::uintptr_t releaseWireEntry;
 HANDLE logFile = INVALID_HANDLE_VALUE;
@@ -230,6 +228,7 @@ void InstallWireReleaseGuards();
 void InstallWingsuitPose();
 void InstallWingsuitGameplayHooks();
 bool InstallCharacterPhysics();
+bool Install();
 
 struct LocalPlayer
 {
@@ -517,38 +516,39 @@ bool __fastcall CaptureBeforeDetach(void* owner, void*, int reason)
     auto* character = static_cast<BYTE*>(owner) + kCharacterInterfaceOffset;
     handoff = {};
     handoff.character = character;
-    reinterpret_cast<ReadVelocity>(readVelocityEntry)(character, &handoff.beforeDetach);
+    reinterpret_cast<ReadVelocity>(image + kReadVelocityRva)(character, &handoff.beforeDetach);
     handoff.pendingSample = true;
     return reinterpret_cast<Detach>(detachEntry)(owner, reason);
 }
 
-Velocity* __fastcall ReadLaunchVelocity(void* character, void*, Velocity* velocity)
+void AdjustLaunchVelocity(void* character, Velocity& velocity)
 {
-    auto* result = reinterpret_cast<ReadVelocity>(readVelocityEntry)(character, velocity);
-    if (handoff.character == character && handoff.pendingSample)
-    {
-        handoff.pendingSample = false;
-        const float afterDetach = loggingEnabled ? HorizontalSpeed(*velocity) : 0.0f;
-        bool replaced = false;
-        if (mode == Mode::PreRelease)
-            replaced = UseHorizontalSample(*velocity, handoff.beforeDetach);
-        else if (mode == Mode::Threshold)
-            replaced = RestoreHorizontal(*velocity, handoff.beforeDetach);
-        if (!loggingEnabled)
-            return result;
+    if (handoff.character != character || !handoff.pendingSample)
+        return;
 
-        char line[192];
-        std::snprintf(line, sizeof(line),
-                      "Slingshot input horizontal speed: before release %.2f, after %.2f, used %.2f%s.\r\n",
-                      HorizontalSpeed(handoff.beforeDetach), afterDetach, HorizontalSpeed(*velocity),
-                      replaced ? " (pre-release sample)" : "");
-        Log(line);
-    }
-    return result;
+    handoff.pendingSample = false;
+    const float afterDetach = loggingEnabled ? HorizontalSpeed(velocity) : 0.0f;
+    bool replaced = false;
+    if (mode == Mode::PreRelease)
+        replaced = UseHorizontalSample(velocity, handoff.beforeDetach);
+    else if (mode == Mode::Threshold)
+        replaced = RestoreHorizontal(velocity, handoff.beforeDetach);
+    if (!loggingEnabled)
+        return;
+
+    char line[192];
+    std::snprintf(line, sizeof(line),
+                  "Launch horizontal speed: before release %.2f, native %.2f, used %.2f%s.\r\n",
+                  HorizontalSpeed(handoff.beforeDetach), afterDetach, HorizontalSpeed(velocity),
+                  replaced ? " (pre-release sample)" : "");
+    Log(line);
 }
 
-void __fastcall SubmitLaunchVelocity(void* character, void*, const Velocity* velocity)
+void __fastcall SubmitLaunchVelocity(void* character, void*, const Velocity* nativeVelocity)
 {
+    auto adjusted = *nativeVelocity;
+    AdjustLaunchVelocity(character, adjusted);
+    const auto* velocity = &adjusted;
     reinterpret_cast<WriteVelocity>(writeVelocityEntry)(character, velocity);
     if (!loggingEnabled && mode != Mode::Threshold && mode != Mode::GlideCarry)
         return;
@@ -576,9 +576,12 @@ void __fastcall SubmitLaunchVelocity(void* character, void*, const Velocity* vel
     }
 }
 
-float __fastcall CaptureGlideTimestep(void* clock, void*, bool unscaled)
+void BeginGlideStep()
 {
-    const float timestep = reinterpret_cast<ReadTimestep>(readTimestepEntry)(clock, unscaled);
+    const auto* clock = ReadField<const BYTE*>(image, kGameClockSlotRva);
+    const float timestep = clock
+        ? reinterpret_cast<ReadTimestep>(image + kReadTimestepRva)(const_cast<BYTE*>(clock) + 4, false)
+        : 0.0f;
     if (ropeEnabled)
     {
         ropeStep = {};
@@ -586,14 +589,13 @@ float __fastcall CaptureGlideTimestep(void* clock, void*, bool unscaled)
     }
     if (ropeEnabled || (loggingEnabled && handoff.traceActive))
         glideTimestep = timestep;
-    return timestep;
 }
 
 void InstallReelGuard(const BYTE* character);
 
-Velocity* __fastcall ReadFirstGlideVelocity(void* character, void*, Velocity* velocity)
+void ReadFirstGlideVelocity(void* character, Velocity* velocity)
 {
-    auto* result = reinterpret_cast<ReadVelocity>(readVelocityEntry)(character, velocity);
+    reinterpret_cast<ReadVelocity>(image + kReadVelocityRva)(character, velocity);
     if (ropeEnabled)
     {
         ropeStep.character = static_cast<const BYTE*>(character);
@@ -620,8 +622,10 @@ Velocity* __fastcall ReadFirstGlideVelocity(void* character, void*, Velocity* ve
         const float native = loggingEnabled ? HorizontalSpeed(*velocity) : 0.0f;
         const bool restored = mode == Mode::Threshold && elapsed <= kHandoffWindowMs &&
                               RestoreHorizontal(*velocity, handoff.submitted);
+        if (restored)
+            reinterpret_cast<WriteVelocity>(writeVelocityEntry)(character, velocity);
         if (!loggingEnabled)
-            return result;
+            return;
 
         char line[208];
         std::snprintf(line, sizeof(line),
@@ -631,7 +635,24 @@ Velocity* __fastcall ReadFirstGlideVelocity(void* character, void*, Velocity* ve
                       glideTimestep * 1000.0, restored ? " (restored)" : "");
         Log(line);
     }
-    return result;
+}
+
+void __fastcall UpdateCanopyGlide(void* glide, void*, const void* playerRef, void* input)
+{
+    const auto native = reinterpret_cast<CanopyGlide>(image + kCanopyGlideRva);
+    const auto* owner = FindLocalPlayer().owner;
+    const auto* character = playerRef ? ReadField<const BYTE*>(playerRef, 0) : nullptr;
+    if (owner && character == owner + kCharacterInterfaceOffset)
+    {
+        BeginGlideStep();
+        Velocity velocity{};
+        ReadFirstGlideVelocity(const_cast<BYTE*>(character), &velocity);
+        native(glide, playerRef, input);
+        glideInputCharacter = nullptr;
+        ropeStep = {};
+        return;
+    }
+    native(glide, playerRef, input);
 }
 
 Velocity* __fastcall ReadIntegratedVelocity(Velocity* direction)
@@ -921,7 +942,7 @@ float FocusedSimulationStep()
     if (!clock)
         return 0.0f;
 
-    const float dt = reinterpret_cast<ReadTimestep>(readTimestepEntry)(clock + 4, false);
+    const float dt = reinterpret_cast<ReadTimestep>(image + kReadTimestepRva)(clock + 4, false);
     return dt > 0.0f && dt <= 0.25f ? dt : 0.0f;
 }
 
@@ -1166,8 +1187,17 @@ void __fastcall UpdateWingsuit(void* controller)
     {
         if (!wingsuitControllerThread.compare_exchange_strong(expected, current))
             return;
-        const bool physicsAttached = InstallCharacterPhysics();
-        wingsuitInstalled.store(physicsAttached && wingsuitRequested);
+        if (!Install())
+        {
+            Log("Traversal callbacks could not attach on the native player controller thread.\r\n");
+            return;
+        }
+        Log("Traversal callbacks attached on the native player controller thread.\r\n");
+        if (wingsuitRequested || mode == Mode::GlideCarry || loggingEnabled)
+        {
+            const bool physicsAttached = InstallCharacterPhysics();
+            wingsuitInstalled.store(physicsAttached && wingsuitRequested);
+        }
     }
     if (!wingsuitInstalled)
         return;
@@ -1260,7 +1290,7 @@ void __fastcall UpdateWingsuit(void* controller)
     const float heading = HorizontalSpeed(facing);
     facing = heading > 0.1f && heading < 2.0f ? Scale(facing, 1.0f / heading) : Velocity{0, 0, 1};
     Velocity velocity{};
-    reinterpret_cast<ReadVelocity>(readVelocityEntry)(const_cast<BYTE*>(character), &velocity);
+    reinterpret_cast<ReadVelocity>(image + kReadVelocityRva)(const_cast<BYTE*>(character), &velocity);
 
     bool cut = false;
     bool released = false;
@@ -1598,11 +1628,10 @@ Velocity* __fastcall CaptureRopeAnchor(void* device, void*, Velocity* anchor)
     return result;
 }
 
-Velocity* __fastcall ApplyRopeForce(Velocity* destination, void*, Velocity* temporary, const Velocity* source)
+void ApplyRopeVelocity(Velocity& command)
 {
-    const auto copy = reinterpret_cast<CopyVector>(copyVectorEntry);
     if (!ropeStep.wire)
-        return copy(destination, temporary, source);
+        return;
 
     RopeStep step{};
     AcquireSRWLockExclusive(&ropeLock);
@@ -1610,21 +1639,14 @@ Velocity* __fastcall ApplyRopeForce(Velocity* destination, void*, Velocity* temp
         step = ReelRope(trackedRope.state, ropeStep.toAnchor, ropeStep.velocity, glideTimestep, ropeStep.pitch);
     ReleaseSRWLockExclusive(&ropeLock);
     if (!step.valid)
-        return copy(destination, temporary, source);
+        return;
 
     ropeStep.applied = true;
     ropeStep.release = step.release && !ropeStep.cutRequested;
     ropeStep.apex = step.apex;
-    // The native integrator divides this force accumulator by 90 before multiplying by dt.
-    const Velocity force{90.0f * step.acceleration.x, 90.0f * step.acceleration.y, 90.0f * step.acceleration.z};
-    return copy(destination, temporary, &force);
-}
-
-Velocity* __fastcall KeepRopeVelocity(Velocity* destination, void*, Velocity* temporary, const Velocity* limited)
-{
-    const auto copy = reinterpret_cast<CopyVector>(copyVectorEntry);
-    // The stock grapple clamps the whole integrated velocity, including the swing's tangent.
-    return copy(destination, temporary, ropeStep.applied ? destination : limited);
+    command = {ropeStep.velocity.x + step.acceleration.x * glideTimestep,
+               ropeStep.velocity.y + step.acceleration.y * glideTimestep,
+               ropeStep.velocity.z + step.acceleration.z * glideTimestep};
 }
 
 bool __fastcall KeepCanopyDuringReel(void* action, void*, const BYTE* character)
@@ -2031,10 +2053,12 @@ void LimitFreeGlide(const void* character, Velocity& command)
 void __fastcall SubmitGlideVelocity(void* character, void*, const Velocity* velocity)
 {
     Velocity balanced;
-    if (BalancedGlideActive())
+    if (ropeEnabled && ropeStep.character == character)
     {
         balanced = *velocity;
-        LimitFreeGlide(character, balanced);
+        ApplyRopeVelocity(balanced);
+        if (BalancedGlideActive())
+            LimitFreeGlide(character, balanced);
         velocity = &balanced;
     }
     reinterpret_cast<WriteVelocity>(writeVelocityEntry)(character, velocity);
@@ -2089,18 +2113,6 @@ bool __fastcall DetachForTraversal(void* owner, void*, int reason)
     return reinterpret_cast<Detach>(detachEntry)(owner, reason);
 }
 
-Velocity* __fastcall ReadTraversalVelocity(void* character, void*, Velocity* velocity)
-{
-    switch (CallerRva(_ReturnAddress()))
-    {
-    case 0x181B65:
-        return ReadLaunchVelocity(character, nullptr, velocity);
-    case 0x1A9A36:
-        return ReadFirstGlideVelocity(character, nullptr, velocity);
-    }
-    return reinterpret_cast<ReadVelocity>(readVelocityEntry)(character, velocity);
-}
-
 void __fastcall WriteTraversalVelocity(void* character, void*, const Velocity* velocity)
 {
     switch (CallerRva(_ReturnAddress()))
@@ -2113,13 +2125,6 @@ void __fastcall WriteTraversalVelocity(void* character, void*, const Velocity* v
         return;
     }
     reinterpret_cast<WriteVelocity>(writeVelocityEntry)(character, velocity);
-}
-
-float __fastcall ReadTraversalTimestep(void* clock, void*, bool unscaled)
-{
-    if (CallerRva(_ReturnAddress()) == 0x1A9988)
-        return CaptureGlideTimestep(clock, nullptr, unscaled);
-    return reinterpret_cast<ReadTimestep>(readTimestepEntry)(clock, unscaled);
 }
 
 const BYTE* __fastcall ReadTraversalInput(void* input, void*, unsigned action)
@@ -2142,18 +2147,6 @@ Velocity* __fastcall ReadTraversalAnchor(void* device, void*, Velocity* anchor)
     if (CallerRva(_ReturnAddress()) == 0x1AA5DB)
         return CaptureRopeAnchor(device, nullptr, anchor);
     return reinterpret_cast<ReadAnchor>(readAnchorEntry)(device, anchor);
-}
-
-Velocity* __fastcall CopyTraversalVector(Velocity* destination, void*, Velocity* temporary, const Velocity* source)
-{
-    switch (CallerRva(_ReturnAddress()))
-    {
-    case 0x1AA6E6:
-        return ApplyRopeForce(destination, nullptr, temporary, source);
-    case 0x1AAB02:
-        return KeepRopeVelocity(destination, nullptr, temporary, source);
-    }
-    return reinterpret_cast<CopyVector>(copyVectorEntry)(destination, temporary, source);
 }
 
 Velocity* __fastcall NormalizeTraversalVelocity(Velocity* direction)
@@ -2210,18 +2203,12 @@ bool InstallTraversalHooks()
     const TraversalHook hooks[]{
         {kDetachRva, {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x53, 0x32}, 6,
             reinterpret_cast<std::uintptr_t>(&DetachForTraversal), detachEntry, true},
-        {kReadVelocityRva, {0x55, 0x8B, 0xEC, 0x8B, 0x89, 0x40, 0x01, 0x00, 0x00}, 9,
-            reinterpret_cast<std::uintptr_t>(&ReadTraversalVelocity), readVelocityEntry, true},
         {kWriteVelocityRva, {0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x4C, 0x8B, 0x45}, 6,
             reinterpret_cast<std::uintptr_t>(&WriteTraversalVelocity), writeVelocityEntry, true},
-        {kReadTimestepRva, {0x55, 0x8B, 0xEC, 0x80, 0x7D, 0x08, 0x00, 0x75}, 7,
-            reinterpret_cast<std::uintptr_t>(&ReadTraversalTimestep), readTimestepEntry, true},
         {kInputActionRva, {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x6A, 0xFF}, 6,
             reinterpret_cast<std::uintptr_t>(&ReadTraversalInput), inputActionEntry, ropeEnabled},
         {kReadAnchorRva, {0x55, 0x8B, 0xEC, 0x0F, 0x57, 0xC0, 0x57, 0x8B}, 6,
             reinterpret_cast<std::uintptr_t>(&ReadTraversalAnchor), readAnchorEntry, ropeEnabled},
-        {kCopyVectorRva, {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x0C, 0xD9, 0x00}, 6,
-            reinterpret_cast<std::uintptr_t>(&CopyTraversalVector), copyVectorEntry, ropeEnabled},
         {kNormalizeVelocityRva, {0x8B, 0xC1, 0xF3, 0x0F, 0x10, 0x50, 0x04, 0xF3}, 7,
             reinterpret_cast<std::uintptr_t>(&NormalizeTraversalVelocity), normalizeVelocityEntry, loggingEnabled},
         {kReleaseWireRva, {0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x18, 0x56, 0x8B}, 6,
@@ -2346,14 +2333,16 @@ bool SupportedImage()
         return false;
     }
 
-    return (mode != Mode::GlideCarry && !ropeEnabled) ||
+    return ReadField<const BYTE*>(image, kCanopyGlideSlotRva) == image + kCanopyGlideRva &&
+        ((mode != Mode::GlideCarry && !ropeEnabled) ||
            (ReadField<const BYTE*>(image, kCanopyCloseSlotRva) == image + kCanopyCloseRva &&
-            ReadField<const BYTE*>(image, kCanopyCloseSlotRva + sizeof(void*)) == image + kCanopyCloseNowRva);
+            ReadField<const BYTE*>(image, kCanopyCloseSlotRva + sizeof(void*)) == image + kCanopyCloseNowRva));
 }
 
 bool Install()
 {
-    if (!InstallTraversalHooks())
+    if (!InstallTraversalHooks() ||
+        !SwapSlot(kCanopyGlideSlotRva, reinterpret_cast<void*>(&UpdateCanopyGlide), image + kCanopyGlideRva))
         return false;
     if (mode != Mode::GlideCarry && !ropeEnabled)
         return true;
@@ -2387,9 +2376,6 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
 
     Log(ropeEnabled ? "Parachute rope grappling is enabled.\r\n" : "Parachute rope grappling is disabled.\r\n");
     Log(BalancedGlideActive() ? "Balanced free glide is enabled.\r\n" : "Balanced free glide is disabled.\r\n");
-    const bool installed = Install();
-    Log(installed ? "JC2 Parachute Momentum Fix " JC2_FIX_VERSION " hooks installed.\r\n"
-                  : "JC2 Parachute Momentum Fix: unable to change code protection.\r\n");
-    if (installed && (wingsuitRequested || mode == Mode::GlideCarry || loggingEnabled))
-        WatchForLocalPlayer();
+    Log("JC2 Parachute Momentum Fix " JC2_FIX_VERSION " waiting for the native player controller.\r\n");
+    WatchForLocalPlayer();
 }

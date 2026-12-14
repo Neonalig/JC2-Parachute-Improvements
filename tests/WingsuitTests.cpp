@@ -43,8 +43,14 @@ int main()
     const auto fromChute = BeginGlide({0.0f, -5.0f, 24.0f}, facing);
     const auto fromFall = BeginGlide({0.0f, -24.0f, 0.0f}, facing);
     passed &= Check(std::abs(fromChute.z - 24.0f) < 0.01f, "A shallow chute transfer should carry its forward speed.");
-    passed &= Check(fromFall.z >= 11.9f && std::abs(Speed(fromFall) - 24.0f) < 0.01f,
-                    "Deploying in a steep fall should redirect existing speed into forward travel.");
+    passed &= Check(fromFall.z > 3.0f && fromFall.z < 7.0f && fromFall.y >= -4.0f,
+                    "Deploying in a steep fall should start forward with a shallow sink.");
+    Flight gentleEntry;
+    auto entryVelocity = BeginGlide({0.0f, -65.0f, 0.0f}, facing);
+    for (int step = 0; step < 120; ++step)
+        entryVelocity = StepFlight(gentleEntry, {}, {}, {}, entryVelocity, facing, {}, dt);
+    passed &= Check(entryVelocity.z < 14.0f && entryVelocity.y > -5.0f,
+                    "A steep freefall should settle into a gentle neutral glide.");
     passed &= Check(Speed(BeginGlide({}, facing)) == 0.0f, "Deploying at rest should not grant free speed.");
 
     Flight stall;
@@ -76,6 +82,17 @@ int main()
     passed &= Check(wingPull.valid && wingPull.acceleration.z > chutePull.acceleration.z + 8.0f &&
                     wingPull.acceleration.y > 3.0f,
                     "A newly taut wingsuit grapple should pull forward and upward at glide speed.");
+
+    Flight corner;
+    auto aroundCorner = Velocity{0.0f, -2.0f, 30.0f};
+    const auto firstTurn = StepFlight(corner, {}, {}, {0.0f, 1.0f}, aroundCorner, facing, {52.0f}, dt);
+    passed &= Check(std::atan2(firstTurn.x, firstTurn.z) < 2.0f * kRadians,
+                    "A fixed pull should bend the flight path over time.");
+    for (int step = 0; step < 82; ++step)
+        aroundCorner = StepFlight(corner, {}, {}, {0.0f, 1.0f}, aroundCorner, facing, {25.0f}, dt);
+    passed &= Check(std::atan2(aroundCorner.x, aroundCorner.z) > 80.0f * kRadians &&
+                    HorizontalSpeed(aroundCorner) > 30.0f,
+                    "Banking with a sideways grapple should carry speed around a corner.");
 
     Flight braking;
     const Controls airBrake{0.0f, 0.0f, true, false};

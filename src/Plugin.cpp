@@ -66,6 +66,8 @@ constexpr DWORD kAssignStringSlotRva = 0x993264;
 constexpr DWORD kGameClockSlotRva = 0xD8FD24;
 constexpr unsigned kMoveForwardAction = 0x1E;
 constexpr unsigned kMoveBackwardAction = 0x1F;
+constexpr unsigned kMoveLeftAction = 0x20;
+constexpr unsigned kMoveRightAction = 0x21;
 constexpr unsigned kChuteAction = 0x47;
 constexpr unsigned kReelInAction = 0x52;
 constexpr unsigned kDeployKey = 4;
@@ -1147,6 +1149,8 @@ void FinishWingsuitPhysics(void* context, BYTE* input, Velocity* output, const W
     bool brakeExit = false;
     float nativeSpeed = 0.0f;
     float carrySpeed = 0.0f;
+    float steer = 0.0f;
+    float ropePull = 0.0f;
     if (flightState)
     {
         const bool entering = session.carry;
@@ -1188,15 +1192,9 @@ void FinishWingsuitPhysics(void* context, BYTE* input, Velocity* output, const W
                 session.contact.clearance += dt * std::min(0.0f, Dot(velocity, session.contact.normal));
             session.position = Add(session.position, Scale(velocity, dt));
             session.glideVelocity = velocity;
-            if (HorizontalSpeed(velocity) >= wingsuitTuning.stallSpeed * 0.35f)
-            {
-                const float heading = std::atan2(velocity.x, velocity.z);
-                const float delta = std::remainder(heading - session.poseHeading, 360.0f * kRadians);
-                const float maxTurn = wingsuitTuning.turnRate * kRadians * dt;
-                session.poseHeading = std::remainder(session.poseHeading + std::clamp(delta, -maxTurn, maxTurn),
-                                                     360.0f * kRadians);
-                session.facing = {std::sin(session.poseHeading), 0.0f, std::cos(session.poseHeading)};
-            }
+            const float planeSpeed = HorizontalSpeed(velocity);
+            if (planeSpeed > 0.7f)
+                session.facing = {velocity.x / planeSpeed, 0.0f, velocity.z / planeSpeed};
             *output = velocity;
             if (loggingEnabled)
             {
@@ -1206,6 +1204,8 @@ void FinishWingsuitPhysics(void* context, BYTE* input, Velocity* output, const W
                     session.nextFlightTrace = now + 700;
                     nativeSpeed = HorizontalSpeed(measured);
                     carrySpeed = HorizontalSpeed(incoming);
+                    steer = session.controls.yaw;
+                    ropePull = Speed(rope.acceleration);
                     traceGlide = true;
                 }
             }
@@ -1221,10 +1221,12 @@ void FinishWingsuitPhysics(void* context, BYTE* input, Velocity* output, const W
 
     if (traceGlide)
     {
-        char line[160];
+        char line[220];
         std::snprintf(line, sizeof(line),
-                      "Wingsuit glide. Havok %u, measured horizontal %.2f, carried %.2f, output %.2f, vertical %.2f.\r\n",
-                      after, nativeSpeed, carrySpeed, HorizontalSpeed(*output), output->y);
+                      "Wingsuit glide. Havok %u, measured %.2f, carried %.2f, horizontal %.2f, vertical %.2f, "
+                      "heading %.1f, steer %.2f, rope pull %.2f.\r\n",
+                      after, nativeSpeed, carrySpeed, HorizontalSpeed(*output), output->y,
+                      std::atan2(output->x, output->z) / kRadians, steer, ropePull);
         Log(line);
     }
     if (brakeExit)
@@ -1440,10 +1442,10 @@ void __fastcall UpdateWingsuit(void* controller)
 
     const auto read = reinterpret_cast<InputAction>(image + kInputActionRva);
     const auto amount = reinterpret_cast<InputAmount>(image + kInputAmountRva);
-    const auto axis = [=](unsigned positive, unsigned negative) {
-        const auto* pos = read(input, positive);
-        const auto* neg = read(input, negative);
-        return std::clamp((pos ? amount(pos) : 0.0f) - (neg ? amount(neg) : 0.0f), -1.0f, 1.0f);
+    const auto direction = [=](unsigned action, int key) {
+        const auto* state = read(input, action);
+        const float analog = state ? amount(state) : 0.0f;
+        return analog > 0.0f ? analog : (WingKeyDown(input, action, key - 'A', key) ? 1.0f : 0.0f);
     };
     const auto* settings = ReadField<const void*>(image, kInputSettingsSlotRva);
     const bool inverted = settings && ReadField<DWORD>(settings, 0x8C + 0x26 * sizeof(DWORD)) != 0;
@@ -1467,8 +1469,10 @@ void __fastcall UpdateWingsuit(void* controller)
     bool impact = false;
     bool started = false;
     bool folded = false;
-    const Controls controls{axis(kMoveBackwardAction, kMoveForwardAction) * (inverted ? -1.0f : 1.0f),
-                            axis(0x21, 0x20), brake, boost};
+    const Controls controls{
+        std::clamp(direction(kMoveBackwardAction, 'S') - direction(kMoveForwardAction, 'W'), -1.0f, 1.0f) *
+            (inverted ? -1.0f : 1.0f),
+        std::clamp(direction(kMoveRightAction, 'D') - direction(kMoveLeftAction, 'A'), -1.0f, 1.0f), brake, boost};
     AcquireSRWLockExclusive(&wingsuitLock);
     session.commandReady = false;
     const bool deployPressed = deploy && !session.deployHeld;
@@ -1529,8 +1533,9 @@ void __fastcall UpdateWingsuit(void* controller)
         session.glideElapsed = 0.0f;
         session.flight.bank = 0.0f;
         const auto entry = session.carry ? BeginGlide(session.entryVelocity, session.facing) : session.glideVelocity;
-        const auto direction = HorizontalSpeed(entry) >= wingsuitTuning.stallSpeed * 0.35f ? entry : session.facing;
-        session.poseHeading = std::atan2(direction.x, direction.z);
+        const float planeSpeed = HorizontalSpeed(entry);
+        if (planeSpeed > 0.7f)
+            session.facing = {entry.x / planeSpeed, 0.0f, entry.z / planeSpeed};
     }
     const bool dropPivot = (session.active && brakePressed) || (folded && !chute) ||
                            (session.releaseRope && (!currentWire || session.wire == currentWire));
@@ -1580,13 +1585,14 @@ void __fastcall UpdateWingsuit(void* controller)
         pivotAnchor = {};
     }
     Velocity anchor{};
-    const auto* pivotWire = cut ? currentWire : firing ? nullptr : wire;
+    const auto* pivotWire = cut ? currentWire : wire;
     if (pivotWire)
     {
         reinterpret_cast<ReadAnchor>(image + kReadAnchorRva)(device, &anchor);
         const auto* endpoint = ReadField<const void*>(pivotWire, 0x24);
-        pivotAnchor = {nullptr, pivotWire, anchor, ReadField<Velocity>(endpoint, 0x30),
-                       ReadField<unsigned>(endpoint, 0x40), {}, false, owner, device, GetTickCount64(), false, false};
+        if (!firing || cut)
+            pivotAnchor = {nullptr, pivotWire, anchor, ReadField<Velocity>(endpoint, 0x30),
+                           ReadField<unsigned>(endpoint, 0x40), {}, false, owner, device, GetTickCount64(), false, false};
     }
     const auto contact = active && !canopy ? ProbeWingsuit(owner, position, glideVelocity) : Contact{};
 
@@ -2034,7 +2040,7 @@ void __fastcall UpdateWingsuitSkyDive(void* controller, void*, const void* playe
     const auto& session = wingsuitSession;
     const bool active = session.owner == owner && session.active && session.commandReady && !session.suspended;
     const auto velocity = session.glideVelocity;
-    const auto heading = session.poseHeading;
+    const auto heading = std::atan2(session.facing.x, session.facing.z);
     const auto bank = session.flight.bank;
     ReleaseSRWLockShared(&wingsuitLock);
     if (!active || !std::isfinite(wingsuit::Speed(velocity)))
@@ -2429,6 +2435,18 @@ bool Install()
     return false;
 }
 
+}
+
+extern "C" __declspec(dllexport) bool __cdecl JC2WingsuitKeepsGrapplePivot(const void* owner, const void* device,
+                                                                         const void* wire)
+{
+    if (!owner || !device || !wire || GetCurrentThreadId() != wingsuitControllerThread.load() || !wingsuitInput.load())
+        return false;
+
+    AcquireSRWLockShared(&wingsuitLock);
+    const bool active = wingsuitSession.owner == owner && wingsuitSession.active && !wingsuitSession.suspended;
+    ReleaseSRWLockShared(&wingsuitLock);
+    return active && FixedPlayerWire(device, static_cast<const BYTE*>(owner)) == wire;
 }
 
 extern "C" __declspec(dllexport) void __cdecl InitializeASI()

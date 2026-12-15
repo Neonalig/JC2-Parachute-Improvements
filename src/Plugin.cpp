@@ -1898,6 +1898,12 @@ void ApplyRopeVelocity(Velocity& command)
                ropeStep.velocity.z + step.acceleration.z * glideTimestep};
 }
 
+bool ParachuteUsesRope(const BYTE* owner)
+{
+    return ropeEnabled && InParachute(owner) && ReadField<BYTE>(owner, 0x47C) &&
+           GetCanopy(owner + kCharacterInterfaceOffset);
+}
+
 bool __fastcall KeepPivotDuringReel(void* action, void*, const BYTE* character)
 {
     const auto* owner = LocalPlayerOwner();
@@ -1906,8 +1912,7 @@ bool __fastcall KeepPivotDuringReel(void* action, void*, const BYTE* character)
         const bool canopy = InParachute(owner);
         if (canopy && !nativeReelIn)
             return false;
-        const bool parachutePivot = canopy && ropeEnabled && ReadField<BYTE>(owner, 0x47C) && GetCanopy(character);
-        if (wingsuitInput.load() || parachutePivot)
+        if (wingsuitInput.load() || ParachuteUsesRope(owner))
         {
             const auto* actions = ReadField<const void*>(owner, 0x484);
             const auto* device = actions ? ReadField<const void*>(actions, 0xD0) : nullptr;
@@ -2539,6 +2544,17 @@ extern "C" __declspec(dllexport) bool __cdecl JC2WingsuitKeepsGrapplePivot(const
     const bool active = wingsuitSession.owner == owner && wingsuitSession.active && !wingsuitSession.suspended;
     ReleaseSRWLockShared(&wingsuitLock);
     return active && FixedPlayerWire(device, static_cast<const BYTE*>(owner)) == wire;
+}
+
+extern "C" __declspec(dllexport) bool __cdecl JC2ParachuteKeepsGrapplePivot(const void* owner, const void* device,
+                                                                          const void* wire)
+{
+    if (!owner || !device || !wire || !ropeEnabled || GetCurrentThreadId() != wingsuitControllerThread.load())
+        return false;
+
+    const auto player = FindLocalPlayer();
+    return player.owner == owner && player.device == device && ParachuteUsesRope(player.owner) &&
+           FixedPlayerWire(device, player.owner) == wire;
 }
 
 extern "C" __declspec(dllexport) void __cdecl InitializeASI()

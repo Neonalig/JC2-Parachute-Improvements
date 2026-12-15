@@ -33,11 +33,7 @@ constexpr DWORD kReelUpperHookHitRva = 0xD968A8;
 constexpr DWORD kParachuteToFreefallStateRva = 0xD96DCC;
 constexpr unsigned kMoveForwardAction = 0x1E;
 constexpr unsigned kMoveBackwardAction = 0x1F;
-constexpr unsigned kMoveLeftAction = 0x20;
-constexpr unsigned kMoveRightAction = 0x21;
-constexpr unsigned kDetachGrappleAction = 0x50;
 constexpr unsigned kFireGrappleAction = 0x51;
-constexpr unsigned kActivateThrustersAction = 0x98;
 constexpr BYTE kHeld = 3;
 constexpr float kReelHandoffSeconds = 0.9f;
 constexpr float kReelRetrySeconds = 0.04f;
@@ -429,7 +425,7 @@ void ReadFirstGlideVelocity(void* character, Velocity* velocity)
     }
 }
 
-void ReleasePassiveGrapple(const BYTE* owner, void* device, void* input, const Velocity& velocity)
+void ReleaseCloseSlingshot(const BYTE* owner, void* device, void* input)
 {
     if (!device || !input || !FixedPlayerWire(device, owner) || !InParachute(owner) ||
         !GetCanopy(owner + kCharacterInterfaceOffset) || InNativeReel(MovementState(owner)))
@@ -440,22 +436,13 @@ void ReleasePassiveGrapple(const BYTE* owner, void* device, void* input, const V
     Velocity anchor{};
     reinterpret_cast<ReadAnchor>(image + kReadAnchorRva)(device, &anchor);
     const auto position = ReadField<Velocity>(owner, 0x18C);
-    const Velocity toAnchor{anchor.x - position.x, anchor.y - position.y, anchor.z - position.z};
-    if (!WithinPassiveGrappleReleaseRange(toAnchor, velocity) || FocusedSimulationStep() <= 0.0f)
+    const float distance = std::hypot(anchor.x - position.x, anchor.y - position.y, anchor.z - position.z);
+    if (!InsideSlingshotBreakDistance(distance) || FocusedSimulationStep() <= 0.0f)
         return;
 
+    // Preserve a pending shot and the native Reel In or chute-cut transition.
     const auto read = reinterpret_cast<InputAction>(image + kInputActionRva);
-    const auto amount = reinterpret_cast<InputAmount>(image + kInputAmountRva);
-    constexpr unsigned movement[]{kMoveForwardAction, kMoveBackwardAction, kMoveLeftAction, kMoveRightAction};
-    for (const auto action : movement)
-    {
-        const auto* state = read(input, action);
-        if (!state || !(std::abs(amount(state)) <= 0.05f))
-            return;
-    }
-
-    constexpr unsigned commands[]{kChuteAction, kDetachGrappleAction, kFireGrappleAction, kReelInAction,
-                                  kActivateThrustersAction};
+    constexpr unsigned commands[]{kChuteAction, kFireGrappleAction, kReelInAction};
     for (const auto action : commands)
     {
         const auto* state = read(input, action);
@@ -467,10 +454,8 @@ void ReleasePassiveGrapple(const BYTE* owner, void* device, void* input, const V
     reinterpret_cast<ReleaseWire>(image + kReleaseWireRva)(device);
     if (loggingEnabled)
     {
-        char line[128];
-        std::snprintf(line, sizeof(line), "Released a passive parachute grapple at %.1f m and %.1f m/s.\r\n",
-                      std::hypot(toAnchor.x, toAnchor.y, toAnchor.z),
-                      std::hypot(velocity.x, velocity.y, velocity.z));
+        char line[96];
+        std::snprintf(line, sizeof(line), "Released the parachute slingshot %.2f m from the anchor.\r\n", distance);
         Log(line);
     }
 }
@@ -526,7 +511,7 @@ void UpdateCanopyGlide(void* glide, const void* playerRef, void* input, bool win
 
     auto* device = const_cast<void*>(player.device);
     if (releaseCloseGrapple && !wingsuitCut && !suppressReel)
-        ReleasePassiveGrapple(player.owner, device, input, original);
+        ReleaseCloseSlingshot(player.owner, device, input);
     Velocity anchor{};
     if (ropeEnabled && actions && device && FixedPlayerWire(device, player.owner))
         CaptureRopeAnchor(device, &anchor);
@@ -1127,8 +1112,8 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
 
     Log(ropeEnabled ? "Parachute rope grappling is enabled.\r\n" : "Parachute rope grappling is disabled.\r\n");
     Log(nativeReelIn ? "Native Reel In is enabled.\r\n" : "Native Reel In is disabled.\r\n");
-    Log(releaseCloseGrapple ? "Passive close grapple release is enabled.\r\n"
-                           : "Passive close grapple release is disabled.\r\n");
+    Log(releaseCloseGrapple ? "Parachute slingshot proximity release is enabled.\r\n"
+                           : "Parachute slingshot proximity release is disabled.\r\n");
     Log(BalancedGlideActive() ? "Balanced free glide is enabled.\r\n" : "Balanced free glide is disabled.\r\n");
     Log("JC2 Parachute Improvements " JC2_FIX_VERSION " waiting for the native player controller.\r\n");
     hooksReady.store(true);

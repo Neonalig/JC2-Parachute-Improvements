@@ -27,12 +27,10 @@ struct RopeTuning
     float maxAcceleration = 45.0f;
 };
 
-inline bool WithinPassiveGrappleReleaseRange(const Velocity& toAnchor, const Velocity& velocity)
+inline bool InsideSlingshotBreakDistance(float distance)
 {
-    constexpr float maxDistance = 6.0f;
-    constexpr float maxSpeed = 8.0f;
-    return std::hypot(toAnchor.x, toAnchor.y, toAnchor.z) <= maxDistance &&
-           std::hypot(velocity.x, velocity.y, velocity.z) <= maxSpeed;
+    constexpr float breakDistance = 5.0f;
+    return distance >= 0.0f && distance < breakDistance;
 }
 
 inline RopeStep ReelRope(RopeState& rope, const Velocity& toAnchor, const Velocity& velocity, float dt,

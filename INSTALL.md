@@ -23,6 +23,7 @@ Use either the legacy combined package or the split packages. For the stock pull
 | `Mode` | `GlideCarry` | Keeps forward speed between physics steps after a mid-reel launch. `Native` uses stock momentum. `PreRelease` carries the speed sampled before release. `Threshold` restores saved speed when it drops below half. |
 | `RopeGrapple` | `0` | Set to `1` to swing from fixed anchors. Pull back to release near the crest or hold forward to reel. Moving targets use the stock pull. |
 | `NativeReelIn` | `1` | Keeps stock Reel In. Set to `0` to disable the prompt and command while the chute is open. |
+| `ReleaseCloseGrapple` | `1` | Releases fixed anchors within 6 m at up to 8 m/s with movement and traversal controls neutral. Applies to stock pull and Rope Grapple. |
 | `BalancedGlide` | `1` | Trades speed for lift with the rope detached. Applies when `RopeGrapple=1`. |
 
 Use Independent Tether 2.0.12 or later for canopy rope support. Use 2.0.13 or later when Wingsuit is installed too.
@@ -33,4 +34,6 @@ Use Independent Tether 2.0.12 or later for canopy rope support. Use 2.0.13 or la
 2. Set `RopeGrapple=1`. Swing from a fixed lip. Pull back to release, hold forward to reel, and press Reel In on a separate pass. Grapple a moving target to check the stock pull.
 3. Pull up in free glide after a fast launch and a slow launch. With Balanced Glide, the fast launch should climb farther. Repeat with `BalancedGlide=0`.
 4. With Independent Tether installed, repeat the lip test while a completed tether is active. Check that Release Tether still works. With Wingsuit installed, deploy from the chute and open the chute again in flight.
-5. Upgrade a tuned combined install. Check the two independent INIs, old ASI removal and saved controls. Include the FPS and mod logs when reporting a failure.
+5. Approach a nearby fixed lip slowly under the chute. Grapple and release the button. Check that the wire releases before pulling Rico over the lip. Repeat with Rope Grapple on, then with `ReleaseCloseGrapple=0`. Check that steering and Reel In still work at close range.
+6. Upgrade a tuned combined install. Check the two independent INIs, old ASI removal and saved controls. Include the FPS and mod logs when reporting a failure.
+7. To compare DLC thruster speed, use `Mode=Native`, `RopeGrapple=0` and `Logging=1`. From the same open-glide heading and starting speed, hold the thrusters for two seconds with neutral steering and no grapple. Run once at 60 FPS and once above 60 FPS. Compare the `DLC thrusters` log lines for horizontal speed, timestep and force.

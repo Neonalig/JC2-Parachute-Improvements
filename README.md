@@ -2,7 +2,7 @@
 
 ![Parachute Improvements](artwork/cover.png)
 
-Keep forward speed when Rico opens the parachute mid-grapple. Glide Carry, stock grapple pull and stock Reel In are the defaults. Enable Rope Grapple to swing around fixed anchors. Balanced Glide trades speed for lift after a swing. Moving targets keep the stock pull.
+Keep forward speed when Rico opens the parachute mid-grapple. Glide Carry, stock grapple pull and stock Reel In are the defaults. Close grapples release at low speed when controls are neutral. Enable Rope Grapple to swing around fixed anchors. Balanced Glide trades speed for lift after a swing. Moving targets keep the stock pull.
 
 Requires Just Cause 2 on Steam (Win32 1.0.0.2) and an ASI loader that calls `InitializeASI`. Wingsuit and Independent Tether are optional.
 

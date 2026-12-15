@@ -145,4 +145,12 @@ int main()
     auto belowLip = climb;
     if (ReelRope(belowLip, {8.0f, 16.0f, 0.0f}, {5.0f, 0.4f, 0.0f}, dt, -1.0f).release)
         return 16;
+
+    if (!WithinPassiveGrappleReleaseRange({0.0f, 6.0f, 0.0f}, {0.0f, -8.0f, 0.0f}) ||
+        WithinPassiveGrappleReleaseRange({2.0f, 6.0f, 0.0f}, {}) ||
+        WithinPassiveGrappleReleaseRange({3.0f, 3.0f, 0.0f}, {6.0f, 6.0f, 0.0f}) ||
+        WithinPassiveGrappleReleaseRange({3.0f, 3.0f, 0.0f}, {invalid, 0.0f, 0.0f}))
+    {
+        return 17;
+    }
 }

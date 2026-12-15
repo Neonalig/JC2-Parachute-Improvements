@@ -33,6 +33,12 @@ constexpr DWORD kReelUpperHookHitRva = 0xD968A8;
 constexpr DWORD kParachuteToFreefallStateRva = 0xD96DCC;
 constexpr unsigned kMoveForwardAction = 0x1E;
 constexpr unsigned kMoveBackwardAction = 0x1F;
+constexpr unsigned kMoveLeftAction = 0x20;
+constexpr unsigned kMoveRightAction = 0x21;
+constexpr unsigned kDetachGrappleAction = 0x50;
+constexpr unsigned kFireGrappleAction = 0x51;
+constexpr unsigned kActivateThrustersAction = 0x98;
+constexpr BYTE kHeld = 3;
 constexpr float kReelHandoffSeconds = 0.9f;
 constexpr float kReelRetrySeconds = 0.04f;
 using CloseCanopy = void(__thiscall*)(void*);
@@ -127,6 +133,7 @@ Mode mode = Mode::GlideCarry;
 bool ropeEnabled;
 bool nativeReelIn;
 bool balancedGlideRequested;
+bool releaseCloseGrapple;
 thread_local Handoff handoff{};
 thread_local float glideTimestep;
 thread_local GlideRopeStep ropeStep{};
@@ -170,6 +177,7 @@ void LoadSettings()
     ropeEnabled = GetPrivateProfileIntW(L"Momentum", L"RopeGrapple", 0, path) == 1;
     nativeReelIn = GetPrivateProfileIntW(L"Momentum", L"NativeReelIn", 1, path) == 1;
     balancedGlideRequested = GetPrivateProfileIntW(L"Momentum", L"BalancedGlide", 1, path) == 1;
+    releaseCloseGrapple = GetPrivateProfileIntW(L"Momentum", L"ReleaseCloseGrapple", 1, path) == 1;
 
     wchar_t value[32];
     GetPrivateProfileStringW(L"Momentum", L"Mode", L"GlideCarry", value, ARRAYSIZE(value), path);
@@ -376,8 +384,7 @@ void BeginGlideStep()
         ropeStep = {};
         glideInputCharacter = nullptr;
     }
-    if (ropeEnabled || (loggingEnabled && handoff.traceActive))
-        glideTimestep = timestep;
+    glideTimestep = timestep;
 }
 
 void ReadFirstGlideVelocity(void* character, Velocity* velocity)
@@ -422,6 +429,72 @@ void ReadFirstGlideVelocity(void* character, Velocity* velocity)
     }
 }
 
+void ReleasePassiveGrapple(const BYTE* owner, void* device, void* input, const Velocity& velocity)
+{
+    if (!device || !input || !FixedPlayerWire(device, owner) || !InParachute(owner) ||
+        !GetCanopy(owner + kCharacterInterfaceOffset) || InNativeReel(MovementState(owner)))
+    {
+        return;
+    }
+
+    Velocity anchor{};
+    reinterpret_cast<ReadAnchor>(image + kReadAnchorRva)(device, &anchor);
+    const auto position = ReadField<Velocity>(owner, 0x18C);
+    const Velocity toAnchor{anchor.x - position.x, anchor.y - position.y, anchor.z - position.z};
+    if (!WithinPassiveGrappleReleaseRange(toAnchor, velocity) || FocusedSimulationStep() <= 0.0f)
+        return;
+
+    const auto read = reinterpret_cast<InputAction>(image + kInputActionRva);
+    const auto amount = reinterpret_cast<InputAmount>(image + kInputAmountRva);
+    constexpr unsigned movement[]{kMoveForwardAction, kMoveBackwardAction, kMoveLeftAction, kMoveRightAction};
+    for (const auto action : movement)
+    {
+        const auto* state = read(input, action);
+        if (!state || !(std::abs(amount(state)) <= 0.05f))
+            return;
+    }
+
+    constexpr unsigned commands[]{kChuteAction, kDetachGrappleAction, kFireGrappleAction, kReelInAction,
+                                  kActivateThrustersAction};
+    for (const auto action : commands)
+    {
+        const auto* state = read(input, action);
+        const auto phase = state ? ReadField<BYTE>(state, 3) & 7u : 0u;
+        if (phase == kPressed || phase == kHeld)
+            return;
+    }
+
+    reinterpret_cast<ReleaseWire>(image + kReleaseWireRva)(device);
+    if (loggingEnabled)
+    {
+        char line[128];
+        std::snprintf(line, sizeof(line), "Released a passive parachute grapple at %.1f m and %.1f m/s.\r\n",
+                      std::hypot(toAnchor.x, toAnchor.y, toAnchor.z),
+                      std::hypot(velocity.x, velocity.y, velocity.z));
+        Log(line);
+    }
+}
+
+void TraceThrusters(const void* canopy, const Velocity& incoming, const Velocity& native)
+{
+    const auto* thrusters = ReadField<const void*>(canopy, 0x6C);
+    if (!thrusters || ReadField<unsigned>(thrusters, 0x18) != 1)
+        return;
+
+    thread_local ULONGLONG nextSample;
+    const auto now = GetTickCount64();
+    if (now < nextSample)
+        return;
+
+    nextSample = now + 250;
+    char line[176];
+    std::snprintf(line, sizeof(line),
+                  "DLC thrusters: step %.2f ms, force %.2f, horizontal %.2f to %.2f m/s, vertical %.2f to %.2f m/s.\r\n",
+                  glideTimestep * 1000.0, ReadField<float>(thrusters, 0x1C), HorizontalSpeed(incoming),
+                  HorizontalSpeed(native), incoming.y, native.y);
+    Log(line);
+}
+
 void UpdateCanopyGlide(void* glide, const void* playerRef, void* input, bool wingsuitCut, bool suppressReel)
 {
     const auto native = reinterpret_cast<CanopyGlide>(image + kCanopyGlideRva);
@@ -452,6 +525,8 @@ void UpdateCanopyGlide(void* glide, const void* playerRef, void* input, bool win
         ReadRopePitch(actions, nullptr, kMoveForwardAction);
 
     auto* device = const_cast<void*>(player.device);
+    if (releaseCloseGrapple && !wingsuitCut && !suppressReel)
+        ReleasePassiveGrapple(player.owner, device, input, original);
     Velocity anchor{};
     if (ropeEnabled && actions && device && FixedPlayerWire(device, player.owner))
         CaptureRopeAnchor(device, &anchor);
@@ -469,7 +544,8 @@ void UpdateCanopyGlide(void* glide, const void* playerRef, void* input, bool win
                                 : "Wingsuit could not access the native glide parachute action.\r\n");
         native(glide, playerRef, input);
     }
-    if (FindLocalPlayer().owner == player.owner && GetCanopy(character))
+    const auto* canopy = FindLocalPlayer().owner == player.owner ? GetCanopy(character) : nullptr;
+    if (canopy)
     {
         if (!manual && ropeStep.wire && !ReadField<const void*>(device, 0x128))
         {
@@ -490,6 +566,8 @@ void UpdateCanopyGlide(void* glide, const void* playerRef, void* input, bool win
         }
         Velocity velocity{};
         reinterpret_cast<ReadVelocity>(image + kReadVelocityRva)(controlled, &velocity);
+        if (loggingEnabled)
+            TraceThrusters(canopy, original, velocity);
         SubmitGlideVelocity(controlled, &velocity);
     }
     glideInputCharacter = nullptr;
@@ -1038,7 +1116,7 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
         return;
 
     LoadSettings();
-    if (mode == Mode::Native && !loggingEnabled && !ropeEnabled && nativeReelIn)
+    if (mode == Mode::Native && !loggingEnabled && !ropeEnabled && nativeReelIn && !releaseCloseGrapple)
         return;
     image = reinterpret_cast<const BYTE*>(GetModuleHandleW(nullptr));
     if (!image || !SupportedImage())
@@ -1049,6 +1127,8 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
 
     Log(ropeEnabled ? "Parachute rope grappling is enabled.\r\n" : "Parachute rope grappling is disabled.\r\n");
     Log(nativeReelIn ? "Native Reel In is enabled.\r\n" : "Native Reel In is disabled.\r\n");
+    Log(releaseCloseGrapple ? "Passive close grapple release is enabled.\r\n"
+                           : "Passive close grapple release is disabled.\r\n");
     Log(BalancedGlideActive() ? "Balanced free glide is enabled.\r\n" : "Balanced free glide is disabled.\r\n");
     Log("JC2 Parachute Improvements " JC2_FIX_VERSION " waiting for the native player controller.\r\n");
     hooksReady.store(true);

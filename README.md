@@ -4,7 +4,7 @@
 
 Keep forward speed when Rico opens the parachute mid-grapple. Glide Carry, stock grapple pull and stock Reel In are the defaults. Parachute grapples release less than 5 m from a fixed anchor. Enable Rope Grapple to swing around fixed anchors. Balanced Glide trades speed for lift after a swing. Moving targets keep the stock pull.
 
-The release distance uses `ParachuteSettings/AirControl/SlingshotBreakDistance` in JC3's `rico_custom_movement.cmtunec`, as applied by the native slingshot update.
+The release distance uses `ParachuteSettings/AirControl/SlingshotBreakDistance` in JC3's `rico_custom_movement.cmtunec`, as applied by the native slingshot update. JC4's embedded `CharacterAirMovementSettings` schema also defaults to 5 m.
 
 Requires Just Cause 2 on Steam (Win32 1.0.0.2) and an ASI loader that calls `InitializeASI`. Wingsuit and Independent Tether are optional.
 

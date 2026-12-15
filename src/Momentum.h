@@ -1,18 +1,6 @@
 #pragma once
 
-#include <cmath>
-
-struct Velocity
-{
-    float x;
-    float y;
-    float z;
-};
-
-inline float HorizontalSpeed(const Velocity& velocity)
-{
-    return std::hypot(velocity.x, velocity.z);
-}
+#include "Velocity.h"
 
 inline bool UseHorizontalSample(Velocity& current, const Velocity& saved)
 {

@@ -1,0 +1,32 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build, test and package
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          cmake -S . -B build -A Win32
+          cmake --build build --config Release
+          ctest --test-dir build -C Release --output-on-failure
+          $version = (Select-String '^CMAKE_PROJECT_VERSION:STATIC=(.+)$' build/CMakeCache.txt).Matches[0].Groups[1].Value
+          $tagVersion = $env:GITHUB_REF_NAME.Substring(1)
+          if ($tagVersion.Split('-')[0] -ne $version) { throw "Tag and CMake version differ." }
+          cmake --install build --config Release --prefix build/stage
+          Compress-Archive build/stage/* -DestinationPath "JC2-Parachute-Improvements-$tagVersion-manual.zip"
+      - uses: softprops/action-gh-release@v2
+        with:
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          fail_on_unmatched_files: true
+          generate_release_notes: true
+          files: JC2-Parachute-Improvements-*-manual.zip

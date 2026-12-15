@@ -333,7 +333,7 @@ void LoadSettings()
         return;
 
     loggingEnabled = GetPrivateProfileIntW(L"Momentum", L"Logging", 0, path) == 1;
-    ropeEnabled = GetPrivateProfileIntW(L"Momentum", L"RopeGrapple", 0, path) == 1;
+    ropeEnabled = GetPrivateProfileIntW(L"Momentum", L"RopeGrapple", 1, path) == 1;
     nativeReelIn = GetPrivateProfileIntW(L"Momentum", L"NativeReelIn", 0, path) == 1;
     balancedGlideRequested = GetPrivateProfileIntW(L"Momentum", L"BalancedGlide", 1, path) == 1;
 

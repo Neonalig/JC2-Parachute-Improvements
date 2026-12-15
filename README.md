@@ -2,7 +2,7 @@
 
 Preserves forward momentum when Rico opens the parachute mid-grapple. Supports the Win32 Steam executable 1.0.0.2.
 
-`RopeGrapple=1` adds a reeling rope that pulls Rico toward fixed world anchors while preserving sideways swing speed. Pull back to release near the crest or hold forward to reel toward the anchor. Use Reel In to cut the chute and take over with the stock reel. Rope Grapple defaults to off.
+Rope Swing is enabled by default. Grapple a fixed anchor with the parachute open to swing around it. Pull back to release near the crest or hold forward to reel toward the anchor. Set `RopeGrapple=0` for the stock pull.
 
 `BalancedGlide=1` trades forward speed for lift after a pull. It defaults to on and only takes effect with Rope Grapple enabled.
 

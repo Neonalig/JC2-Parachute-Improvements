@@ -57,6 +57,12 @@ int main()
     // Between native glide updates, the result must be independent of the number of physics steps.
     for (const int rate : {30, 60, 120, 144, 240})
     {
+        Velocity glide{24.0f, -4.0f, -18.0f};
+        for (int frame = 0; frame < rate; ++frame)
+            AirBrake(glide, 1.0f / static_cast<float>(rate));
+        if (std::abs(HorizontalSpeed(glide) - 30.0f * std::exp(-2.4f)) > 0.001f ||
+            glide.y != -4.0f || std::abs(glide.x * 3.0f + glide.z * 4.0f) > 0.001f)
+            return 12;
         Velocity current{28.0f, 4.0f, 0.0f};
         for (int frame = 0; frame < rate; ++frame)
         {

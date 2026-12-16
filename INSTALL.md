@@ -22,13 +22,16 @@ Use either the legacy combined package or the split packages. For the stock pull
 | --- | --- | --- |
 | `Mode` | `GlideCarry` | Keeps forward speed between physics steps after a mid-reel launch. `Native` uses stock momentum. `PreRelease` carries the speed sampled before release. `Threshold` restores saved speed when it drops below half. |
 | `RopeGrapple` | `0` | Set to `1` to swing from fixed anchors. Pull back to release near the crest or hold forward to reel. Moving targets use the stock pull. |
-| `NativeReelIn` | `1` | Keeps stock Reel In. Set to `0` to disable the prompt and command while the chute is open. |
+| `NativeReelIn` | `1` | Keeps Reel In and resumes a fixed grapple after a manual cut. Set to `0` to disable both. |
+| `AirBrake` | `1` | Hold Crouch (Left Ctrl by default) to slow horizontal travel in free glide. |
 | `ReleaseCloseGrapple` | `1` | Releases the parachute grapple less than 5 m from a fixed anchor. Applies to stock pull and Rope Grapple. |
 | `BalancedGlide` | `1` | Trades speed for lift with the rope detached. Applies when `RopeGrapple=1`. |
 
 Use Independent Tether 2.0.12 or later for canopy rope support. Use 2.0.13 or later when Wingsuit is installed too.
 
 ## Gameplay Checks
+
+Hold Crouch in free glide, release, then cut low over level ground. Repeat with Air Brake disabled. Grapple a distant fixed point in Wingsuit, open the chute and cut while the line is taut. Check that the reel resumes with both Stock Pull and Rope Swing. Repeat with a moving vehicle to check stock behavior.
 
 1. With the defaults, grapple across flat ground and open the chute mid-reel. Repeat from the same spot uncapped and with `/frameratecap=60`. Check forward speed, the stock pull and Reel In.
 2. Set `RopeGrapple=1`. Swing from a fixed lip. Pull back to release, hold forward to reel, and press Reel In on a separate pass. Grapple a moving target to check the stock pull.

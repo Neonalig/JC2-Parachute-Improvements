@@ -2,6 +2,15 @@
 
 #include "Velocity.h"
 
+inline void AirBrake(Velocity& velocity, float timestep)
+{
+    if (!(timestep > 0.0f && timestep <= 0.25f))
+        return;
+    const float retain = std::exp(-2.4f * timestep);
+    velocity.x *= retain;
+    velocity.z *= retain;
+}
+
 inline bool UseHorizontalSample(Velocity& current, const Velocity& saved)
 {
     if (!std::isfinite(saved.x) || !std::isfinite(saved.z))

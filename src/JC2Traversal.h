@@ -1,6 +1,8 @@
 #pragma once
 
 #include "Velocity.h"
+#include "JC2Callbacks.h"
+#include "JC2Logging.h"
 
 #include <Windows.h>
 
@@ -86,17 +88,8 @@ struct LocalPlayer
 
 void Log(const char* line)
 {
-    if (!loggingEnabled)
-        return;
-
-    if (logFile == INVALID_HANDLE_VALUE)
-    {
-        OutputDebugStringA(line);
-        return;
-    }
-
-    DWORD written;
-    WriteFile(logFile, line, static_cast<DWORD>(std::strlen(line)), &written, nullptr);
+    if (loggingEnabled)
+        jc2::logging::Write(logFile, line);
 }
 
 class OverrideActionPhase
@@ -271,15 +264,8 @@ void* LocalInput(const BYTE* owner)
 
 bool SwapSlot(DWORD rva, void* replacement, const void* expected)
 {
-    auto* slot = reinterpret_cast<void* volatile*>(const_cast<BYTE*>(image + rva));
-    DWORD oldProtection;
-    if (!VirtualProtect(const_cast<void**>(slot), sizeof(void*), PAGE_READWRITE, &oldProtection))
-        return false;
-
-    const auto previous = InterlockedCompareExchangePointer(slot, replacement, const_cast<void*>(expected));
-    DWORD ignored;
-    VirtualProtect(const_cast<void**>(slot), sizeof(void*), oldProtection, &ignored);
-    return previous == expected;
+    auto** slot = reinterpret_cast<void**>(const_cast<BYTE*>(image + rva));
+    return jc2::ReplaceCallback(slot, const_cast<void*>(expected), replacement);
 }
 
 bool CallbackFromModule(const void* callback, HMODULE module)

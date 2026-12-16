@@ -1,6 +1,6 @@
 # Parachute Improvements
 
-Requires Just Cause 2 on Steam (Win32 1.0.0.2) and a Win32 ASI loader that calls `InitializeASI`.
+Requires Asset Composition 0.7.5 or later, Just Cause 2 on Steam (Win32 1.0.0.2) and a Win32 ASI loader that calls `InitializeASI`.
 
 ## Install
 

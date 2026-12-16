@@ -144,7 +144,7 @@ const void* energyCanopy;
 GlideEnergy glideEnergy{};
 
 std::atomic<DWORD> controllerThread{};
-std::atomic<bool> hooksReady{};
+
 bool canopyInstalled;
 bool canopyAttempted;
 thread_local bool glideReelAllowed;
@@ -169,7 +169,7 @@ void LoadSettings()
     if (!GameFilePath(path, L"JC2ParachuteMomentumFix.ini"))
         return;
 
-    loggingEnabled = GetPrivateProfileIntW(L"Momentum", L"Logging", 0, path) == 1;
+    loggingEnabled = jc2::logging::Enabled(path, L"Momentum");
     ropeEnabled = GetPrivateProfileIntW(L"Momentum", L"RopeGrapple", 0, path) == 1;
     nativeReelIn = GetPrivateProfileIntW(L"Momentum", L"NativeReelIn", 1, path) == 1;
     balancedGlideRequested = GetPrivateProfileIntW(L"Momentum", L"BalancedGlide", 1, path) == 1;
@@ -262,18 +262,21 @@ void EndGlide(void* canopy, const char* event, const void* caller)
 
 void __fastcall CloseTrackedCanopy(void* canopy)
 {
+    const jc2::HandlerScope handler("ParachuteMomentumFix::CloseTrackedCanopy");
     EndGlide(canopy, "close", _ReturnAddress());
     reinterpret_cast<CloseCanopy>(image + kCanopyCloseRva)(canopy);
 }
 
 void __fastcall CloseTrackedCanopyNow(void* canopy)
 {
+    const jc2::HandlerScope handler("ParachuteMomentumFix::CloseTrackedCanopyNow");
     EndGlide(canopy, "immediate close", _ReturnAddress());
     reinterpret_cast<CloseCanopy>(image + kCanopyCloseNowRva)(canopy);
 }
 
 bool CarryCanopyVelocity(void* context, BYTE* input, Velocity& requested)
 {
+    const jc2::HandlerScope handler("ParachuteMomentumFix::CarryCanopyVelocity");
     if (mode != Mode::GlideCarry || ReadField<unsigned>(context, 0x10) != kFlyingState ||
         !ReadField<BYTE>(input, 0x40))
         return false;
@@ -344,6 +347,7 @@ void CommitCanopyLaunch(void* character, Velocity velocity)
 
 void __fastcall UpdateCanopyLaunch(void* launch, void*, const void* playerRef)
 {
+    const jc2::HandlerScope handler("ParachuteMomentumFix::UpdateCanopyLaunch");
     const auto native = reinterpret_cast<CanopyLaunch>(image + kCanopyLaunchRva);
     const auto* owner = FindLocalPlayer().owner;
     const auto* character = playerRef ? ReadField<const BYTE*>(playerRef, 0) : nullptr;
@@ -482,6 +486,7 @@ void TraceThrusters(const void* canopy, const Velocity& incoming, const Velocity
 
 void UpdateCanopyGlide(void* glide, const void* playerRef, void* input, bool wingsuitCut, bool suppressReel)
 {
+    const jc2::HandlerScope handler("ParachuteMomentumFix::UpdateCanopyGlide");
     const auto native = reinterpret_cast<CanopyGlide>(image + kCanopyGlideRva);
     const auto player = FindLocalPlayer();
     const auto* character = playerRef ? ReadField<const BYTE*>(playerRef, 0) : nullptr;
@@ -561,6 +566,7 @@ void UpdateCanopyGlide(void* glide, const void* playerRef, void* input, bool win
 
 const BYTE* __fastcall ReadRopePitch(void* input, void*, unsigned action)
 {
+    const jc2::HandlerScope handler("ParachuteMomentumFix::ReadRopePitch");
     const auto read = reinterpret_cast<InputAction>(image + kInputActionRva);
     const auto amount = reinterpret_cast<InputAmount>(image + kInputAmountRva);
     const auto* forward = read(input, action);
@@ -581,6 +587,7 @@ const BYTE* __fastcall ReadRopePitch(void* input, void*, unsigned action)
 
 const BYTE* __fastcall ReadChuteCommand(void* input, void*, unsigned action)
 {
+    const jc2::HandlerScope handler("ParachuteMomentumFix::ReadChuteCommand");
     const auto read = reinterpret_cast<InputAction>(image + kInputActionRva);
     const auto* chute = read(input, action);
     if (Pressed(chute) || !glideInputCharacter || !glideReelAllowed)
@@ -847,11 +854,13 @@ bool ParachuteUsesRope(const BYTE* owner)
 
 bool BlockReelInput(const BYTE* owner)
 {
+    const jc2::HandlerScope handler("ParachuteMomentumFix::BlockReelInput");
     return canopyInstalled && !nativeReelIn && InParachute(owner);
 }
 
 bool BlockReel(const BYTE* owner)
 {
+    const jc2::HandlerScope handler("ParachuteMomentumFix::BlockReel");
     if (!canopyInstalled)
         return false;
     if (BlockReelInput(owner))
@@ -863,6 +872,7 @@ bool BlockReel(const BYTE* owner)
 
 void* __fastcall TraceWireDeletion(void* wire, void*, unsigned flags)
 {
+    const jc2::HandlerScope handler("ParachuteMomentumFix::TraceWireDeletion");
     AcquireSRWLockShared(&ropeLock);
     const bool tracked = wire == trackedRope.wire || wire == transferredReel.wire || wire == reelHandoff.rope.wire;
     ReleaseSRWLockShared(&ropeLock);
@@ -1051,6 +1061,7 @@ void SubmitGlideVelocity(void* character, const Velocity* velocity)
 
 void UpdateParachute(void* controller, bool sharedReady)
 {
+    const jc2::HandlerScope handler("ParachuteMomentumFix::UpdateParachute");
     if (!canopyAttempted)
     {
         canopyAttempted = true;

@@ -28,7 +28,7 @@ Use either the legacy combined package or the split packages. For the stock pull
 
 Use Independent Tether 2.0.12 or later for canopy rope support. Use 2.0.13 or later when Wingsuit is installed too.
 
-## Preview Test
+## Gameplay Checks
 
 1. With the defaults, grapple across flat ground and open the chute mid-reel. Repeat from the same spot uncapped and with `/frameratecap=60`. Check forward speed, the stock pull and Reel In.
 2. Set `RopeGrapple=1`. Swing from a fixed lip. Pull back to release, hold forward to reel, and press Reel In on a separate pass. Grapple a moving target to check the stock pull.

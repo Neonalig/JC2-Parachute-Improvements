@@ -58,10 +58,18 @@ int main()
     for (const int rate : {30, 60, 120, 144, 240})
     {
         Velocity glide{24.0f, -4.0f, -18.0f};
+        Velocity regenerated = glide;
+        float speedLimit = HorizontalSpeed(glide);
         for (int frame = 0; frame < rate; ++frame)
+        {
             AirBrake(glide, 1.0f / static_cast<float>(rate));
+            regenerated = {24.0f, -4.0f, -18.0f};
+            AirBrake(regenerated, 1.0f / static_cast<float>(rate), speedLimit);
+            speedLimit = HorizontalSpeed(regenerated);
+        }
         if (std::abs(HorizontalSpeed(glide) - 30.0f * std::exp(-2.4f)) > 0.001f ||
-            glide.y != -4.0f || std::abs(glide.x * 3.0f + glide.z * 4.0f) > 0.001f)
+            std::abs(HorizontalSpeed(glide) - speedLimit) > 0.001f ||
+            regenerated.y != -4.0f || std::abs(glide.x * 3.0f + glide.z * 4.0f) > 0.001f)
             return 12;
         Velocity current{28.0f, 4.0f, 0.0f};
         for (int frame = 0; frame < rate; ++frame)

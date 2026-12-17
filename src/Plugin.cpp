@@ -4,6 +4,7 @@
 
 #include <Windows.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
@@ -82,6 +83,7 @@ struct PhysicsTrace
     bool commandPending;
     bool sawFlying;
     const void* canopy;
+    bool braking{};
 };
 
 struct GlideRopeStep
@@ -133,6 +135,7 @@ bool nativeReelIn;
 bool balancedGlideRequested;
 bool releaseCloseGrapple;
 bool airBrake;
+float airBrakeCutSpeed;
 thread_local Handoff handoff{};
 thread_local float glideTimestep;
 thread_local GlideRopeStep ropeStep{};
@@ -156,7 +159,7 @@ const BYTE* __fastcall ReadChuteCommand(void* input, void*, unsigned action);
 void MarkManualCut(const BYTE* owner);
 const BYTE* FixedPlayerWire(const void* device, const BYTE* owner);
 Velocity* CaptureRopeAnchor(void* device, Velocity* anchor);
-void SubmitGlideVelocity(void* character, const Velocity* velocity, bool brake);
+float SubmitGlideVelocity(void* character, Velocity velocity, float brakeLimit);
 FixedAnchor ToAnchor(const TrackedRope& rope)
 {
     return {rope.wire, rope.anchor, rope.normal, rope.surface, rope.owner, rope.device, rope.startedAt};
@@ -176,6 +179,8 @@ void LoadSettings()
     ropeEnabled = GetPrivateProfileIntW(L"Momentum", L"RopeGrapple", 0, path) == 1;
     nativeReelIn = GetPrivateProfileIntW(L"Momentum", L"NativeReelIn", 1, path) == 1;
     airBrake = GetPrivateProfileIntW(L"Momentum", L"AirBrake", 1, path) == 1;
+    airBrakeCutSpeed = static_cast<float>(std::clamp(
+        static_cast<int>(GetPrivateProfileIntW(L"Momentum", L"AirBrakeCutSpeed", 8, path)), 3, 20));
     balancedGlideRequested = GetPrivateProfileIntW(L"Momentum", L"BalancedGlide", 1, path) == 1;
     releaseCloseGrapple = GetPrivateProfileIntW(L"Momentum", L"ReleaseCloseGrapple", 1, path) == 1;
 
@@ -291,7 +296,7 @@ bool CarryCanopyVelocity(void* context, BYTE* input, Velocity& requested)
     if (trace.context == context)
         physicsTrace.commandPending = false;
     ReleaseSRWLockExclusive(&physicsTraceLock);
-    if (trace.context != context || !trace.canopy || trace.commandPending)
+    if (trace.context != context || !trace.canopy || trace.commandPending || trace.braking)
         return false;
     requested = ReadField<Velocity>(input, 0x10);
     auto command = requested;
@@ -535,13 +540,25 @@ void UpdateCanopyGlide(void* glide, const void* playerRef, void* input, bool win
             MarkManualCut(player.owner);
     }
     static const auto* controls = jc2::GetControls();
-    const bool brake = airBrake && !manual && !wingsuitCut && actions && controls &&
-        (!device || !ReadField<const void*>(device, 0x128)) && controls->held(actions, kCrouch) &&
-        FocusedSimulationStep() > 0.0f;
+    static thread_local const void* brakingCanopy{};
+    static thread_local float brakeSpeed{};
+    const auto* openCanopy = GetCanopy(character);
+    const bool brake = airBrake && !manual && !wingsuitCut && !suppressReel && openCanopy &&
+        actions && controls && (!device || !LivePlayerWire(device, player.owner)) &&
+        (controls->held(input, kCrouch) || controls->held(actions, kCrouch)) && FocusedSimulationStep() > 0.0f;
+    const bool brakeCut = brake && brakingCanopy == openCanopy && brakeSpeed <= airBrakeCutSpeed;
+    if (!brake)
+        brakingCanopy = nullptr;
+    else if (brakingCanopy != openCanopy)
+    {
+        brakingCanopy = openCanopy;
+        brakeSpeed = HorizontalSpeed(original);
+        Log("Parachute air brake engaged.\r\n");
+    }
 
     {
         const bool ropeCut = manual && cut != read(actions, kChuteAction);
-        const OverrideActionPhase chute(input, kChuteAction, kPressed, wingsuitCut || ropeCut);
+        const OverrideActionPhase chute(input, kChuteAction, kPressed, wingsuitCut || ropeCut || brakeCut);
         const OverrideActionPhase reel(input, kReelInAction, 0, !glideReelAllowed);
         if (wingsuitCut)
             Log(chute.Applied() ? "Wingsuit sent the parachute command through the native glide input.\r\n"
@@ -572,7 +589,15 @@ void UpdateCanopyGlide(void* glide, const void* playerRef, void* input, bool win
         reinterpret_cast<ReadVelocity>(image + kReadVelocityRva)(controlled, &velocity);
         if (loggingEnabled)
             TraceThrusters(canopy, original, velocity);
-        SubmitGlideVelocity(controlled, &velocity, brake);
+        const float speed = SubmitGlideVelocity(controlled, velocity, brake ? brakeSpeed : -1.0f);
+        if (brake)
+            brakeSpeed = speed;
+    }
+    else
+    {
+        brakingCanopy = nullptr;
+        if (brakeCut)
+            Log("Parachute air brake reached cut speed and closed the canopy.\r\n");
     }
     glideInputCharacter = nullptr;
     ropeStep = {};
@@ -1026,38 +1051,38 @@ void LimitFreeGlide(const void* character, Velocity& command)
     ReleaseSRWLockExclusive(&glideEnergyLock);
 }
 
-void SubmitGlideVelocity(void* character, const Velocity* velocity, bool brake)
+float SubmitGlideVelocity(void* character, Velocity velocity, float brakeLimit)
 {
-    Velocity balanced = *velocity;
+    Velocity balanced = velocity;
     if (ropeEnabled && ropeStep.character == character)
     {
         ApplyRopeVelocity(balanced);
         if (BalancedGlideActive())
             LimitFreeGlide(character, balanced);
     }
-    if (brake)
-        AirBrake(balanced, glideTimestep);
-    if (balanced.x != velocity->x || balanced.y != velocity->y || balanced.z != velocity->z)
+    if (brakeLimit >= 0.0f)
+        AirBrake(balanced, glideTimestep, brakeLimit);
+    if (balanced.x != velocity.x || balanced.y != velocity.y || balanced.z != velocity.z)
         reinterpret_cast<WriteVelocity>(image + kWriteVelocityRva)(character, &balanced);
-    velocity = &balanced;
     if (ropeEnabled)
-        FinishRopeStep(character, *velocity);
+        FinishRopeStep(character, balanced);
+    const float output = HorizontalSpeed(balanced);
     if (handoff.character != character || (!handoff.traceActive && mode != Mode::GlideCarry))
-        return;
+        return output;
 
     const ULONGLONG commandAt = loggingEnabled ? GetTickCount64() : 0;
     AcquireSRWLockExclusive(&physicsTraceLock);
     if (physicsTrace.launchId == handoff.launchId)
     {
         physicsTrace.commandAt = commandAt;
-        physicsTrace.command = *velocity;
+        physicsTrace.command = balanced;
         physicsTrace.commandPending = true;
+        physicsTrace.braking = brakeLimit >= 0.0f;
     }
     ReleaseSRWLockExclusive(&physicsTraceLock);
     if (!handoff.traceActive)
-        return;
+        return output;
 
-    const float output = HorizontalSpeed(*velocity);
     if (handoff.traceSample)
     {
         handoff.traceSample = false;
@@ -1067,10 +1092,11 @@ void SubmitGlideVelocity(void* character, const Velocity* velocity, bool brake)
                       "Glide +%llu ms (step %.3f ms): previous output %.2f, physics input %.2f, "
                       "after force integration %.2f, after constraints %.2f, vertical output %.2f.\r\n",
                       handoff.traceElapsedMs, glideTimestep * 1000.0, handoff.previousOutput,
-                      handoff.traceInput, handoff.traceIntegrated, output, velocity->y);
+                      handoff.traceInput, handoff.traceIntegrated, output, balanced.y);
         Log(line);
     }
     handoff.previousOutput = output;
+    return output;
 }
 
 
@@ -1087,7 +1113,7 @@ void UpdateParachute(void* controller, bool sharedReady)
             {kCanopyCloseSlotRva, kCanopyCloseRva, reinterpret_cast<void*>(&CloseTrackedCanopy)},
             {kCanopyCloseSlotRva + sizeof(void*), kCanopyCloseNowRva, reinterpret_cast<void*>(&CloseTrackedCanopyNow)},
         };
-        canopyInstalled = sharedReady && ((mode == Mode::GlideCarry || ropeEnabled || nativeReelIn) ?
+        canopyInstalled = sharedReady && ((mode == Mode::GlideCarry || ropeEnabled || nativeReelIn || airBrake) ?
             InstallSlots(tracked) : InstallSlots(launch));
         Log(canopyInstalled ? "Parachute callbacks attached on the native player controller thread.\r\n" :
                              "Parachute callbacks were unavailable.\r\n");

@@ -2,13 +2,21 @@
 
 #include "Velocity.h"
 
-inline void AirBrake(Velocity& velocity, float timestep)
+inline void AirBrake(Velocity& velocity, float timestep, float speedLimit)
 {
     if (!(timestep > 0.0f && timestep <= 0.25f))
         return;
-    const float retain = std::exp(-2.4f * timestep);
+    const float speed = HorizontalSpeed(velocity);
+    if (!(speed > 0.0f && std::isfinite(speed)))
+        return;
+    const float retain = std::fmin(speed, speedLimit) / speed * std::exp(-2.4f * timestep);
     velocity.x *= retain;
     velocity.z *= retain;
+}
+
+inline void AirBrake(Velocity& velocity, float timestep)
+{
+    AirBrake(velocity, timestep, HorizontalSpeed(velocity));
 }
 
 inline bool UseHorizontalSample(Velocity& current, const Velocity& saved)

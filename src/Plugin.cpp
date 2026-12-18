@@ -1,3 +1,4 @@
+#include "JC2Settings.h"
 #include "Momentum.h"
 #include "Rope.h"
 #include "GlideEnergy.h"
@@ -172,7 +173,7 @@ bool BalancedGlideActive()
 void LoadSettings()
 {
     wchar_t path[MAX_PATH];
-    if (!GameFilePath(path, L"JC2ParachuteMomentumFix.ini"))
+    if (!jc2::GameSettingsPath(path, "jc2.parachute-improvements", L"JC2ParachuteMomentumFix.ini"))
         return;
 
     loggingEnabled = jc2::logging::Enabled(path, L"Momentum");

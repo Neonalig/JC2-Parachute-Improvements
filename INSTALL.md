@@ -1,6 +1,8 @@
 # Parachute Improvements
 
-Requires Asset Composition 0.7.5 or later, Just Cause 2 on Steam (Win32 1.0.0.2) and a Win32 ASI loader that calls `InitializeASI`.
+Install Asset Composition 0.9.2 or later. Open **Mods** in the main or pause menu, choose this mod, accept changes and restart JC2. For manual installation, extract the game files beside JustCause2.exe, skipping the fomod folder. Settings are saved per profile.
+
+Requires Asset Composition 0.9.2 or later, Just Cause 2 on Steam (Win32 1.0.0.2) and a Win32 ASI loader that calls `InitializeASI`.
 
 ## Install
 

@@ -1,14 +1,14 @@
 # Parachute Improvements
 
-Install Asset Composition 0.9.2 or later. Open **Mods** in the main or pause menu, choose this mod, accept changes and restart JC2. For manual installation, extract the game files beside JustCause2.exe, skipping the fomod folder. Settings are saved per profile.
+Install Asset Composition 0.11.0 or later. Open **Mods** in the main or pause menu, choose this mod and accept changes. Settings apply on resume, without a restart. For manual installation, extract the game files beside JustCause2.exe, skipping the fomod folder. Settings are saved per profile.
 
-Requires Asset Composition 0.9.2 or later, Just Cause 2 on Steam (Win32 1.0.0.2) and a Win32 ASI loader that calls `InitializeASI`.
+Requires Asset Composition 0.11.0 or later, Just Cause 2 on Steam (Win32 1.0.0.2) and a Win32 ASI loader that calls `InitializeASI`.
 
 ## Install
 
 1. Exit JC2. In Vortex, install the ZIP from Mods, select options and deploy. For a manual install, extract the files beside `JustCause2.exe`. You can skip the `fomod` folder.
 2. Keep `JC2ParachuteMomentumFix.asi` and `JC2ParachuteMomentumFix.ini` together in the game folder.
-3. Restart after INI changes. `RopeGrapple` changes apply on resume once Rico is out of the chute. Set `Logging=1` under `[Momentum]` to create `JC2ParachuteMomentumFix.log`.
+3. Saved changes apply on resume. `AirBrakeCutSpeed` and `Logging` apply at once; the rest wait until Rico is out of the chute with no grapple attached. Set `Logging=1` under `[Momentum]` to create `JC2ParachuteMomentumFix.log`. Edits made to the INI outside the Mods menu still need a restart.
 
 ## Upgrade From the Combined Plugin
 
@@ -41,5 +41,6 @@ Hold Crouch in free glide and release early. Check that the chute stays open. Ho
 3. Pull up in free glide after a fast launch and a slow launch. With Balanced Glide, the fast launch should climb farther. Repeat with `BalancedGlide=0`.
 4. With Independent Tether installed, repeat the lip test while a completed tether is active. Check that Release Tether still works. With Wingsuit installed, deploy from the chute and open the chute again in flight.
 5. Grapple a fixed lip under the chute. Release the button and check that the wire detaches less than 5 m from the anchor. Repeat with steering held and at different approach speeds. Repeat with Rope Grapple on, then with `ReleaseCloseGrapple=0`. Press Reel In before the release to check the native reel transition.
-6. Upgrade a tuned combined install. Check the two independent INIs, old ASI removal and saved controls. Include the FPS and mod logs when reporting a failure.
-7. To compare DLC thruster speed, use `Mode=Native`, `RopeGrapple=0` and `Logging=1`. From the same open-glide heading and starting speed, hold the thrusters for two seconds with neutral steering and no grapple. Run once at 60 FPS and once above 60 FPS. Compare the `DLC thrusters` log lines for horizontal speed, timestep and force.
+6. Live settings: open the chute, pause and change Launch Momentum, Rope Grapple, Air Brake and Balanced Glide in Mods. Resume and check the current glide keeps the old behaviour, then land and redeploy to check the new behaviour. With `Logging=1`, check one `Applied saved settings` line per save. Toggle Diagnostic Logging mid-session and check the log appends rather than restarts.
+7. Upgrade a tuned combined install. Check the two independent INIs, old ASI removal and saved controls. Include the FPS and mod logs when reporting a failure.
+8. To compare DLC thruster speed, use `Mode=Native`, `RopeGrapple=0` and `Logging=1`. From the same open-glide heading and starting speed, hold the thrusters for two seconds with neutral steering and no grapple. Run once at 60 FPS and once above 60 FPS. Compare the `DLC thrusters` log lines for horizontal speed, timestep and force.

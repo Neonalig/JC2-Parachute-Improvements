@@ -68,9 +68,13 @@ using AttachWorldAnchor = void(__thiscall*)(void*, const Velocity*, const Veloci
 using InputAction = const BYTE*(__thiscall*)(void*, unsigned);
 
 const BYTE* image;
-HANDLE logFile = INVALID_HANDLE_VALUE;
+jc2::logging::Live logFile;
 volatile LONG initialized;
-bool loggingEnabled;
+
+bool LoggingEnabled()
+{
+    return logFile.Enabled();
+}
 
 template <typename Type>
 Type ReadField(const void* object, size_t offset)
@@ -88,8 +92,7 @@ struct LocalPlayer
 
 void Log(const char* line)
 {
-    if (loggingEnabled)
-        jc2::logging::Write(logFile, line);
+    logFile.Write(line);
 }
 
 class OverrideActionPhase
@@ -304,11 +307,10 @@ bool GameFilePath(wchar_t (&path)[MAX_PATH], const wchar_t* basename)
     return separator && wcscpy_s(separator + 1, ARRAYSIZE(path) - (separator + 1 - path), basename) == 0;
 }
 
-void OpenLog(const wchar_t* basename)
+void OpenLog(const wchar_t* basename, bool enabled)
 {
     wchar_t path[MAX_PATH];
-    if (loggingEnabled && GameFilePath(path, basename))
-        logFile = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS,
-                              FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (GameFilePath(path, basename))
+        logFile.Begin(path, enabled);
 }
 }

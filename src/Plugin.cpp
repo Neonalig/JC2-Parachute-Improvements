@@ -22,7 +22,6 @@ namespace
 constexpr ULONGLONG kHandoffWindowMs = 100;
 constexpr ULONGLONG kTraceWindowMs = 1500;
 constexpr ULONGLONG kTraceIntervalMs = 100;
-constexpr ULONGLONG kSettingsRefreshMs = 1000;
 constexpr DWORD kAnimatedParachuteVtableRva = 0xAB4224;
 constexpr DWORD kCanopyCloseSlotRva = kAnimatedParachuteVtableRva + 0x1C;
 constexpr DWORD kCanopyCloseRva = 0x1A7230;
@@ -131,13 +130,13 @@ struct ReelHandoff
 };
 SRWLOCK physicsTraceLock = SRWLOCK_INIT;
 PhysicsTrace physicsTrace{};
-Mode mode = Mode::GlideCarry;
+std::atomic<Mode> mode{Mode::GlideCarry};
 std::atomic<bool> ropeEnabled{};
-bool nativeReelIn;
-bool balancedGlideRequested;
-bool releaseCloseGrapple;
-bool airBrake;
-float airBrakeCutSpeed;
+std::atomic<bool> nativeReelIn{true};
+std::atomic<bool> balancedGlideRequested{true};
+std::atomic<bool> releaseCloseGrapple{true};
+std::atomic<bool> airBrake{true};
+std::atomic<float> airBrakeCutSpeed{8.0f};
 thread_local Handoff handoff{};
 thread_local float glideTimestep;
 thread_local GlideRopeStep ropeStep{};
@@ -155,6 +154,7 @@ std::atomic<DWORD> controllerThread{};
 
 bool canopyInstalled;
 bool canopyAttempted;
+bool wireTraceAttempted;
 thread_local bool glideReelAllowed;
 const BYTE* __fastcall ReadRopePitch(void* input, void*, unsigned action);
 const BYTE* __fastcall ReadChuteCommand(void* input, void*, unsigned action);
@@ -176,50 +176,107 @@ bool SettingsPath(wchar_t (&path)[MAX_PATH])
     return jc2::GameSettingsPath(path, "jc2.parachute-improvements", L"JC2ParachuteMomentumFix.ini");
 }
 
-bool ReadRopeGrapple(const wchar_t* path)
+/// One snapshot of the saved [Momentum] values.
+struct Settings
 {
-    return GetPrivateProfileIntW(L"Momentum", L"RopeGrapple", 0, path) == 1;
+    Mode mode;
+    bool rope;
+    bool nativeReelIn;
+    bool airBrake;
+    float airBrakeCutSpeed;
+    bool releaseCloseGrapple;
+    bool balancedGlide;
+    bool logging;
+    bool knownMode;
+
+    bool operator==(const Settings& other) const
+    {
+        return mode == other.mode && rope == other.rope && nativeReelIn == other.nativeReelIn &&
+               airBrake == other.airBrake && airBrakeCutSpeed == other.airBrakeCutSpeed &&
+               releaseCloseGrapple == other.releaseCloseGrapple && balancedGlide == other.balancedGlide &&
+               logging == other.logging;
+    }
+};
+
+jc2::LiveSettings liveSettings{"jc2.parachute-improvements"};
+Settings appliedSettings{};
+Settings pendingSettings{};
+bool settingsPending;
+
+const char* ModeName(Mode value)
+{
+    switch (value)
+    {
+    case Mode::Native: return "Native";
+    case Mode::PreRelease: return "PreRelease";
+    case Mode::Threshold: return "Threshold";
+    default: return "GlideCarry";
+    }
+}
+
+Settings ReadSettings(const wchar_t* path)
+{
+    Settings settings{};
+    settings.rope = GetPrivateProfileIntW(L"Momentum", L"RopeGrapple", 0, path) == 1;
+    settings.nativeReelIn = GetPrivateProfileIntW(L"Momentum", L"NativeReelIn", 1, path) == 1;
+    settings.airBrake = GetPrivateProfileIntW(L"Momentum", L"AirBrake", 1, path) == 1;
+    settings.airBrakeCutSpeed = static_cast<float>(std::clamp(
+        static_cast<int>(GetPrivateProfileIntW(L"Momentum", L"AirBrakeCutSpeed", 8, path)), 3, 20));
+    settings.balancedGlide = GetPrivateProfileIntW(L"Momentum", L"BalancedGlide", 1, path) == 1;
+    settings.releaseCloseGrapple = GetPrivateProfileIntW(L"Momentum", L"ReleaseCloseGrapple", 1, path) == 1;
+    settings.logging = jc2::logging::Enabled(path, L"Momentum");
+
+    wchar_t value[32];
+    GetPrivateProfileStringW(L"Momentum", L"Mode", L"GlideCarry", value, ARRAYSIZE(value), path);
+    settings.knownMode = true;
+    if (_wcsicmp(value, L"Native") == 0)
+        settings.mode = Mode::Native;
+    else if (_wcsicmp(value, L"PreRelease") == 0)
+        settings.mode = Mode::PreRelease;
+    else if (_wcsicmp(value, L"Threshold") == 0)
+        settings.mode = Mode::Threshold;
+    else
+    {
+        settings.mode = Mode::GlideCarry;
+        settings.knownMode = _wcsicmp(value, L"GlideCarry") == 0;
+    }
+    return settings;
+}
+
+/// Publishes every gameplay value in one snapshot to the hook threads.
+void StoreSettings(const Settings& settings)
+{
+    mode = settings.mode;
+    ropeEnabled = settings.rope;
+    nativeReelIn = settings.nativeReelIn;
+    airBrake = settings.airBrake;
+    airBrakeCutSpeed = settings.airBrakeCutSpeed;
+    releaseCloseGrapple = settings.releaseCloseGrapple;
+    balancedGlideRequested = settings.balancedGlide;
+    appliedSettings = settings;
+}
+
+void LogSettings(const char* prefix, const Settings& settings)
+{
+    if (!settings.knownMode)
+        Log("Unrecognized momentum mode. Using GlideCarry.\r\n");
+    char line[256];
+    std::snprintf(line, sizeof(line),
+                  "%s: mode %s, rope grapple %u, native reel in %u, air brake %u, cut speed %.0f m/s, "
+                  "release close grapple %u, balanced glide %u, logging %u.\r\n",
+                  prefix, ModeName(settings.mode), settings.rope, settings.nativeReelIn, settings.airBrake,
+                  settings.airBrakeCutSpeed, settings.releaseCloseGrapple, settings.balancedGlide, settings.logging);
+    Log(line);
 }
 
 void LoadSettings()
 {
     wchar_t path[MAX_PATH];
-    if (!SettingsPath(path))
-        return;
-
-    loggingEnabled = jc2::logging::Enabled(path, L"Momentum");
-    ropeEnabled = ReadRopeGrapple(path);
-    nativeReelIn = GetPrivateProfileIntW(L"Momentum", L"NativeReelIn", 1, path) == 1;
-    airBrake = GetPrivateProfileIntW(L"Momentum", L"AirBrake", 1, path) == 1;
-    airBrakeCutSpeed = static_cast<float>(std::clamp(
-        static_cast<int>(GetPrivateProfileIntW(L"Momentum", L"AirBrakeCutSpeed", 8, path)), 3, 20));
-    balancedGlideRequested = GetPrivateProfileIntW(L"Momentum", L"BalancedGlide", 1, path) == 1;
-    releaseCloseGrapple = GetPrivateProfileIntW(L"Momentum", L"ReleaseCloseGrapple", 1, path) == 1;
-
-    wchar_t value[32];
-    GetPrivateProfileStringW(L"Momentum", L"Mode", L"GlideCarry", value, ARRAYSIZE(value), path);
-    OpenLog(L"JC2ParachuteMomentumFix.log");
-    if (_wcsicmp(value, L"Native") == 0)
-    {
-        mode = Mode::Native;
-        Log("Momentum mode: Native.\r\n");
-    }
-    else if (_wcsicmp(value, L"PreRelease") == 0)
-    {
-        mode = Mode::PreRelease;
-        Log("Momentum mode: PreRelease.\r\n");
-    }
-    else if (_wcsicmp(value, L"Threshold") == 0)
-    {
-        mode = Mode::Threshold;
-        Log("Momentum mode: Threshold.\r\n");
-    }
-    else
-    {
-        if (_wcsicmp(value, L"GlideCarry") != 0)
-            Log("Unrecognized momentum mode. Using GlideCarry.\r\n");
-        Log("Momentum mode: GlideCarry.\r\n");
-    }
+    const auto settings = SettingsPath(path) ? ReadSettings(path) : Settings{Mode::GlideCarry, false, true, true, 8.0f,
+                                                                           true, true, false, true};
+    OpenLog(L"JC2ParachuteMomentumFix.log", settings.logging);
+    StoreSettings(settings);
+    LogSettings("Loaded settings", settings);
 }
 
 const void* GetCanopy(const BYTE* character)
@@ -272,7 +329,7 @@ void EndGlide(void* canopy, const char* event, const void* caller)
     if (carryWasActive)
         physicsTrace.canopy = nullptr;
     ReleaseSRWLockExclusive(&physicsTraceLock);
-    if (loggingEnabled && (rope.wire || carryWasActive))
+    if (LoggingEnabled() && (rope.wire || carryWasActive))
     {
         char line[136];
         std::snprintf(line, sizeof(line), "Native canopy %s at %lu ms (caller RVA %08lX, rope active %u, manual cut %u).\r\n",
@@ -324,13 +381,13 @@ bool AdjustLaunchVelocity(void* character, Velocity& velocity)
         return false;
 
     handoff.pendingSample = false;
-    const float afterDetach = loggingEnabled ? HorizontalSpeed(velocity) : 0.0f;
+    const float afterDetach = LoggingEnabled() ? HorizontalSpeed(velocity) : 0.0f;
     bool replaced = false;
     if (mode == Mode::PreRelease)
         replaced = UseHorizontalSample(velocity, handoff.beforeDetach);
     else if (mode == Mode::Threshold)
         replaced = RestoreHorizontal(velocity, handoff.beforeDetach);
-    if (!loggingEnabled)
+    if (!LoggingEnabled())
         return replaced;
 
     char line[192];
@@ -348,12 +405,12 @@ void CommitCanopyLaunch(void* character, Velocity velocity)
         reinterpret_cast<WriteVelocity>(image + kWriteVelocityRva)(character, &velocity);
     handoff.character = character;
     handoff.submitted = velocity;
-    handoff.submittedAt = loggingEnabled || mode == Mode::Threshold ? GetTickCount64() : 0;
-    handoff.pendingGlide = loggingEnabled || mode == Mode::Threshold;
-    handoff.traceActive = loggingEnabled;
+    handoff.submittedAt = LoggingEnabled() || mode == Mode::Threshold ? GetTickCount64() : 0;
+    handoff.pendingGlide = LoggingEnabled() || mode == Mode::Threshold;
+    handoff.traceActive = LoggingEnabled();
     handoff.traceSample = false;
     handoff.nextTraceMs = 0;
-    handoff.previousOutput = loggingEnabled ? HorizontalSpeed(velocity) : 0.0f;
+    handoff.previousOutput = LoggingEnabled() ? HorizontalSpeed(velocity) : 0.0f;
     const auto* physics = ReadField<const BYTE*>(character, kPhysicsCharacterOffset);
     auto* context = physics ? ReadField<void*>(physics, kHavokContextOffset) : nullptr;
     const auto* canopy = GetCanopy(static_cast<const BYTE*>(character));
@@ -383,7 +440,7 @@ void __fastcall UpdateCanopyLaunch(void* launch, void*, const void* playerRef)
     const auto read = reinterpret_cast<ReadVelocity>(image + kReadVelocityRva);
     handoff = {};
     handoff.character = controlled;
-    handoff.pendingSample = loggingEnabled || mode == Mode::PreRelease || mode == Mode::Threshold;
+    handoff.pendingSample = LoggingEnabled() || mode == Mode::PreRelease || mode == Mode::Threshold;
     if (handoff.pendingSample)
         read(controlled, &handoff.beforeDetach);
     native(launch, playerRef);
@@ -422,7 +479,7 @@ void ReadFirstGlideVelocity(void* character, Velocity* velocity)
     {
         handoff.traceElapsedMs = GetTickCount64() - handoff.submittedAt;
         handoff.traceActive = handoff.traceElapsedMs <= kTraceWindowMs;
-        if (loggingEnabled && handoff.traceActive && handoff.traceElapsedMs >= handoff.nextTraceMs)
+        if (LoggingEnabled() && handoff.traceActive && handoff.traceElapsedMs >= handoff.nextTraceMs)
         {
             handoff.traceSample = true;
             handoff.traceInput = HorizontalSpeed(*velocity);
@@ -433,12 +490,12 @@ void ReadFirstGlideVelocity(void* character, Velocity* velocity)
     {
         handoff.pendingGlide = false;
         const ULONGLONG elapsed = GetTickCount64() - handoff.submittedAt;
-        const float native = loggingEnabled ? HorizontalSpeed(*velocity) : 0.0f;
+        const float native = LoggingEnabled() ? HorizontalSpeed(*velocity) : 0.0f;
         const bool restored = mode == Mode::Threshold && elapsed <= kHandoffWindowMs &&
                               RestoreHorizontal(*velocity, handoff.submitted);
         if (restored)
             reinterpret_cast<WriteVelocity>(image + kWriteVelocityRva)(character, velocity);
-        if (!loggingEnabled)
+        if (!LoggingEnabled())
             return;
 
         char line[208];
@@ -478,7 +535,7 @@ void ReleaseCloseSlingshot(const BYTE* owner, void* device, void* input)
     }
 
     reinterpret_cast<ReleaseWire>(image + kReleaseWireRva)(device);
-    if (loggingEnabled)
+    if (LoggingEnabled())
     {
         char line[96];
         std::snprintf(line, sizeof(line), "Released the parachute slingshot %.2f m from the anchor.\r\n", distance);
@@ -599,7 +656,7 @@ void UpdateCanopyGlide(void* glide, const void* playerRef, void* input, bool win
         }
         Velocity velocity{};
         reinterpret_cast<ReadVelocity>(image + kReadVelocityRva)(controlled, &velocity);
-        if (loggingEnabled)
+        if (LoggingEnabled())
             TraceThrusters(canopy, original, velocity);
         const float speed = SubmitGlideVelocity(controlled, velocity, brake ? brakeSpeed : -1.0f);
         if (brake)
@@ -717,7 +774,7 @@ void TryNativeReel(void* controller)
     const auto* owner = LocalPlayerOwner();
     if (!owner || ReadField<const void*>(controller, 0x40) != owner)
         return;
-    if (loggingEnabled)
+    if (LoggingEnabled())
         TraceStockReel(owner);
 
     const auto* actions = ReadField<const void*>(owner, 0x484);
@@ -864,7 +921,7 @@ Velocity* CaptureRopeAnchor(void* device, Velocity* anchor)
                            ReadField<unsigned>(endpoint, 0x40), {}, false, owner, device, GetTickCount64(), false, false};
         }
         ReleaseSRWLockExclusive(&ropeLock);
-        if (started && loggingEnabled)
+        if (started && LoggingEnabled())
         {
             char line[152];
             std::snprintf(line, sizeof(line), "Parachute rope engaged at %.1f m. Live wire limit %.1f m.\r\n",
@@ -924,9 +981,13 @@ bool BlockReel(const BYTE* owner)
 void* __fastcall TraceWireDeletion(void* wire, void*, unsigned flags)
 {
     const jc2::HandlerScope handler("ParachuteMomentumFix::TraceWireDeletion");
-    AcquireSRWLockShared(&ropeLock);
-    const bool tracked = wire == trackedRope.wire || wire == transferredReel.wire || wire == reelHandoff.rope.wire;
-    ReleaseSRWLockShared(&ropeLock);
+    bool tracked = false;
+    if (LoggingEnabled())
+    {
+        AcquireSRWLockShared(&ropeLock);
+        tracked = wire == trackedRope.wire || wire == transferredReel.wire || wire == reelHandoff.rope.wire;
+        ReleaseSRWLockShared(&ropeLock);
+    }
     if (tracked)
     {
         void* callers[10]{};
@@ -967,7 +1028,7 @@ void CheckInactiveRope(const GlideRopeStep& step)
     if (wire == rope.wire && FixedPlayerWire(device, rope.owner) == wire)
         return;
 
-    if (!TakeRope(canopy).wire || !loggingEnabled)
+    if (!TakeRope(canopy).wire || !LoggingEnabled())
         return;
 
     const auto pos = ReadField<Velocity>(rope.owner, 0x18C);
@@ -999,7 +1060,7 @@ void FinishRopeStep(void* character, const Velocity& command)
     {
         const auto* physics = ReadField<const void*>(character, kPhysicsCharacterOffset);
         auto* context = physics ? ReadField<void*>(physics, kHavokContextOffset) : nullptr;
-        const auto now = loggingEnabled ? GetTickCount64() : 0;
+        const auto now = LoggingEnabled() ? GetTickCount64() : 0;
         AcquireSRWLockExclusive(&physicsTraceLock);
         if (context)
         {
@@ -1026,7 +1087,7 @@ void FinishRopeStep(void* character, const Velocity& command)
     if (trackedRope.wire == step.wire && trackedRope.canopy == step.canopy)
         trackedRope = {};
     ReleaseSRWLockExclusive(&ropeLock);
-    if (loggingEnabled)
+    if (LoggingEnabled())
     {
         char line[152];
         std::snprintf(line, sizeof(line), "Parachute rope %s release at %.1f m with %.1f m/s horizontal and %.1f m/s vertical speed.\r\n",
@@ -1082,7 +1143,7 @@ float SubmitGlideVelocity(void* character, Velocity velocity, float brakeLimit)
     if (handoff.character != character || (!handoff.traceActive && mode != Mode::GlideCarry))
         return output;
 
-    const ULONGLONG commandAt = loggingEnabled ? GetTickCount64() : 0;
+    const ULONGLONG commandAt = LoggingEnabled() ? GetTickCount64() : 0;
     AcquireSRWLockExclusive(&physicsTraceLock);
     if (physicsTrace.launchId == handoff.launchId)
     {
@@ -1112,15 +1173,38 @@ float SubmitGlideVelocity(void* character, Velocity velocity, float brakeLimit)
 }
 
 
-/// Applies a saved Rope Grapple change while the local player is out of the canopy with no tracked rope.
-/// <remarks>Controller thread only. Reads the settings file at most once per kSettingsRefreshMs.</remarks>
-void RefreshRopeGrapple()
+void AttachWireTrace()
 {
-    static ULONGLONG nextRead{};
-    const auto now = GetTickCount64();
-    if (now < nextRead)
+    if (wireTraceAttempted || !canopyInstalled || !LoggingEnabled())
         return;
-    nextRead = now + kSettingsRefreshMs;
+    wireTraceAttempted = true;
+    if (!SwapSlot(kWireVtableRva, reinterpret_cast<void*>(&TraceWireDeletion), image + kDeleteWireRva))
+        Log("Native wire deletion diagnostics could not attach.\r\n");
+}
+
+/// Applies saved settings after a Mods menu save.
+/// <remarks>
+/// Controller thread only. Logging and Air Brake Cut Speed apply at once. The rest wait until the local player
+/// is out of the canopy with no tracked rope, so a glide or swing never changes rules midway.
+/// </remarks>
+void RefreshSettings()
+{
+    if (liveSettings.Changed())
+    {
+        wchar_t path[MAX_PATH];
+        if (SettingsPath(path))
+        {
+            pendingSettings = ReadSettings(path);
+            settingsPending = !(pendingSettings == appliedSettings);
+            logFile.Enable(pendingSettings.logging);
+            airBrakeCutSpeed = pendingSettings.airBrakeCutSpeed;
+            appliedSettings.logging = pendingSettings.logging;
+            appliedSettings.airBrakeCutSpeed = pendingSettings.airBrakeCutSpeed;
+        }
+    }
+    AttachWireTrace();
+    if (!settingsPending)
+        return;
 
     const auto player = FindLocalPlayer();
     if (!player.owner || InParachute(player.owner))
@@ -1128,14 +1212,16 @@ void RefreshRopeGrapple()
     AcquireSRWLockShared(&ropeLock);
     const bool roped = trackedRope.wire || reelHandoff.rope.wire || transferredReel.wire;
     ReleaseSRWLockShared(&ropeLock);
-    wchar_t path[MAX_PATH];
-    if (roped || !SettingsPath(path))
+    if (roped)
         return;
 
-    const bool enabled = ReadRopeGrapple(path);
-    if (ropeEnabled.exchange(enabled) != enabled)
-        Log(enabled ? "Parachute rope grappling was enabled from the saved settings.\r\n"
-                    : "Parachute rope grappling was disabled from the saved settings.\r\n");
+    settingsPending = false;
+    AcquireSRWLockExclusive(&glideEnergyLock);
+    energyCanopy = nullptr;
+    glideEnergy = {};
+    ReleaseSRWLockExclusive(&glideEnergyLock);
+    StoreSettings(pendingSettings);
+    LogSettings("Applied saved settings", pendingSettings);
 }
 
 void UpdateParachute(void* controller, bool sharedReady)
@@ -1153,12 +1239,8 @@ void UpdateParachute(void* controller, bool sharedReady)
         canopyInstalled = sharedReady && InstallSlots(tracked);
         Log(canopyInstalled ? "Parachute callbacks attached on the native player controller thread.\r\n" :
                              "Parachute callbacks were unavailable.\r\n");
-        if (canopyInstalled && loggingEnabled &&
-            !SwapSlot(kWireVtableRva, reinterpret_cast<void*>(&TraceWireDeletion), image + kDeleteWireRva))
-            Log("Native wire deletion diagnostics could not attach.\r\n");
     }
-    if (canopyInstalled)
-        RefreshRopeGrapple();
+    RefreshSettings();
     if (canopyInstalled && nativeReelIn)
         TryNativeReel(controller);
 }
@@ -1181,7 +1263,7 @@ extern "C" __declspec(dllexport) const FlightHooksV1* __cdecl JC2GetFlightHooksV
     if (!hooksReady.load())
         return nullptr;
     static const FlightHooksV1 hooks{reinterpret_cast<const void*>(&DispatchAim), nullptr, &UpdateParachute,
-        nullptr, mode == Mode::GlideCarry ? &CarryCanopyVelocity : nullptr,
+        nullptr, &CarryCanopyVelocity,
         &UpdateCanopyGlide, nullptr, nullptr, &BlockReelInput, &BlockReel};
     return &hooks;
 }
@@ -1198,12 +1280,6 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
         return;
     }
 
-    Log(ropeEnabled ? "Parachute rope grappling is enabled.\r\n" : "Parachute rope grappling is disabled.\r\n");
-    Log(nativeReelIn ? "Native Reel In is enabled.\r\n" : "Native Reel In is disabled.\r\n");
-    Log(airBrake ? "Parachute air brake uses Crouch.\r\n" : "Parachute air brake is disabled.\r\n");
-    Log(releaseCloseGrapple ? "Parachute slingshot proximity release is enabled.\r\n"
-                           : "Parachute slingshot proximity release is disabled.\r\n");
-    Log(BalancedGlideActive() ? "Balanced free glide is enabled.\r\n" : "Balanced free glide is disabled.\r\n");
     Log("JC2 Parachute Improvements " JC2_FIX_VERSION " waiting for the native player controller.\r\n");
     hooksReady.store(true);
     WatchForLocalPlayer();

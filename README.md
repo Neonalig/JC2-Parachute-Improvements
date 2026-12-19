@@ -2,7 +2,7 @@
 
 ![Parachute Improvements](artwork/cover.png)
 
-Requires Asset Composition 0.7.5 or later.
+Requires Asset Composition 0.11.0 or later.
 
 Keep forward speed when Rico opens the parachute mid-grapple. Glide Carry, stock grapple pull and stock Reel In are the defaults. Parachute grapples release less than 5 m from a fixed anchor. Enable Rope Grapple to swing around fixed anchors. Balanced Glide trades speed for lift after a swing. Moving targets keep the stock pull.
 

@@ -29,6 +29,7 @@ Use either the legacy combined package or the split packages. For the stock pull
 | `AirBrakeCutSpeed` | `8` | Cut the chute at this horizontal speed in m/s while braking. Range 3 to 20. |
 | `ReleaseCloseGrapple` | `1` | Releases the parachute grapple less than 5 m from a fixed anchor. Applies to stock pull and Rope Grapple. |
 | `BalancedGlide` | `1` | Trades speed for lift with the rope detached. Applies when `RopeGrapple=1`. |
+| `ParachuteFineAim` | `0` | Set to `1` to use Fine Aim and scope zoom under the open parachute. A grapple still cancels Fine Aim. |
 
 Use Independent Tether 2.0.12 or later for canopy rope support. Use 2.0.13 or later when Wingsuit is installed too.
 
@@ -44,3 +45,4 @@ Hold Crouch in free glide and release early. Check that the chute stays open. Ho
 6. Live settings: open the chute, pause and change Launch Momentum, Rope Grapple, Air Brake and Balanced Glide in Mods. Resume and check the current glide keeps the old behaviour, then land and redeploy to check the new behaviour. With `Logging=1`, check one `Applied saved settings` line per save. Toggle Diagnostic Logging mid-session and check the log appends rather than restarts.
 7. Upgrade a tuned combined install. Check the two independent INIs, old ASI removal and saved controls. Include the FPS and mod logs when reporting a failure.
 8. To compare DLC thruster speed, use `Mode=Native`, `RopeGrapple=0` and `Logging=1`. From the same open-glide heading and starting speed, hold the thrusters for two seconds with neutral steering and no grapple. Run once at 60 FPS and once above 60 FPS. Compare the `DLC thrusters` log lines for horizontal speed, timestep and force.
+9. Parachute Fine Aim: set `ParachuteFineAim=1` and `Logging=1`. Open the chute with a pistol, an assault rifle and a sniper rifle in turn. Hold Fine Aim and check the camera, crosshair and FOV. With the sniper, step through both scope stages, fire, and unzoom. Fire the grapple while aiming and check Fine Aim ends. Land and close the chute while scoped and check the camera returns to normal with no stuck zoom. Repeat with Quick Aim from UI Tweaks, and with Wingsuit to check it is unchanged. Include the `Allowed fine aim under the parachute` and `Parachute fine aim mode changed` log lines when reporting a camera or FOV problem.

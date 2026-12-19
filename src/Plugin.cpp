@@ -14,6 +14,7 @@
 #include <intrin.h>
 
 #include "FlightHooks.h"
+#include "FineAim.h"
 #include "JC2Controls.h"
 
 namespace
@@ -188,13 +189,14 @@ struct Settings
     bool balancedGlide;
     bool logging;
     bool knownMode;
+    bool fineAim;
 
     bool operator==(const Settings& other) const
     {
         return mode == other.mode && rope == other.rope && nativeReelIn == other.nativeReelIn &&
                airBrake == other.airBrake && airBrakeCutSpeed == other.airBrakeCutSpeed &&
                releaseCloseGrapple == other.releaseCloseGrapple && balancedGlide == other.balancedGlide &&
-               logging == other.logging;
+               logging == other.logging && fineAim == other.fineAim;
     }
 };
 
@@ -224,6 +226,7 @@ Settings ReadSettings(const wchar_t* path)
         static_cast<int>(GetPrivateProfileIntW(L"Momentum", L"AirBrakeCutSpeed", 8, path)), 3, 20));
     settings.balancedGlide = GetPrivateProfileIntW(L"Momentum", L"BalancedGlide", 1, path) == 1;
     settings.releaseCloseGrapple = GetPrivateProfileIntW(L"Momentum", L"ReleaseCloseGrapple", 1, path) == 1;
+    settings.fineAim = GetPrivateProfileIntW(L"Momentum", L"ParachuteFineAim", 0, path) == 1;
     settings.logging = jc2::logging::Enabled(path, L"Momentum");
 
     wchar_t value[32];
@@ -253,6 +256,7 @@ void StoreSettings(const Settings& settings)
     airBrakeCutSpeed = settings.airBrakeCutSpeed;
     releaseCloseGrapple = settings.releaseCloseGrapple;
     balancedGlideRequested = settings.balancedGlide;
+    parachuteFineAim = settings.fineAim;
     appliedSettings = settings;
 }
 
@@ -263,9 +267,9 @@ void LogSettings(const char* prefix, const Settings& settings)
     char line[256];
     std::snprintf(line, sizeof(line),
                   "%s: mode %s, rope grapple %u, native reel in %u, air brake %u, cut speed %.0f m/s, "
-                  "release close grapple %u, balanced glide %u, logging %u.\r\n",
+                  "release close grapple %u, balanced glide %u, parachute fine aim %u, logging %u.\r\n",
                   prefix, ModeName(settings.mode), settings.rope, settings.nativeReelIn, settings.airBrake,
-                  settings.airBrakeCutSpeed, settings.releaseCloseGrapple, settings.balancedGlide, settings.logging);
+                  settings.airBrakeCutSpeed, settings.releaseCloseGrapple, settings.balancedGlide, settings.fineAim, settings.logging);
     Log(line);
 }
 
@@ -1241,6 +1245,7 @@ void UpdateParachute(void* controller, bool sharedReady)
                              "Parachute callbacks were unavailable.\r\n");
     }
     RefreshSettings();
+    SyncFineAim();
     if (canopyInstalled && nativeReelIn)
         TryNativeReel(controller);
 }

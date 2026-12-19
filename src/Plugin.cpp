@@ -15,6 +15,7 @@
 
 #include "FlightHooks.h"
 #include "FineAim.h"
+#include "SkinThrusters.h"
 #include "JC2Controls.h"
 
 namespace
@@ -190,13 +191,15 @@ struct Settings
     bool logging;
     bool knownMode;
     bool fineAim;
+    bool skinThrusters;
 
     bool operator==(const Settings& other) const
     {
         return mode == other.mode && rope == other.rope && nativeReelIn == other.nativeReelIn &&
                airBrake == other.airBrake && airBrakeCutSpeed == other.airBrakeCutSpeed &&
                releaseCloseGrapple == other.releaseCloseGrapple && balancedGlide == other.balancedGlide &&
-               logging == other.logging && fineAim == other.fineAim;
+               logging == other.logging && fineAim == other.fineAim &&
+               skinThrusters == other.skinThrusters;
     }
 };
 
@@ -227,6 +230,7 @@ Settings ReadSettings(const wchar_t* path)
     settings.balancedGlide = GetPrivateProfileIntW(L"Momentum", L"BalancedGlide", 1, path) == 1;
     settings.releaseCloseGrapple = GetPrivateProfileIntW(L"Momentum", L"ReleaseCloseGrapple", 1, path) == 1;
     settings.fineAim = GetPrivateProfileIntW(L"Momentum", L"ParachuteFineAim", 0, path) == 1;
+    settings.skinThrusters = GetPrivateProfileIntW(L"Momentum", L"SkinThrusters", 1, path) == 1;
     settings.logging = jc2::logging::Enabled(path, L"Momentum");
 
     wchar_t value[32];
@@ -257,6 +261,7 @@ void StoreSettings(const Settings& settings)
     releaseCloseGrapple = settings.releaseCloseGrapple;
     balancedGlideRequested = settings.balancedGlide;
     parachuteFineAim = settings.fineAim;
+    skinThrusters = settings.skinThrusters;
     appliedSettings = settings;
 }
 
@@ -267,9 +272,10 @@ void LogSettings(const char* prefix, const Settings& settings)
     char line[256];
     std::snprintf(line, sizeof(line),
                   "%s: mode %s, rope grapple %u, native reel in %u, air brake %u, cut speed %.0f m/s, "
-                  "release close grapple %u, balanced glide %u, parachute fine aim %u, logging %u.\r\n",
+                  "release close grapple %u, balanced glide %u, parachute fine aim %u, thrusters with skins %u, logging %u.\r\n",
                   prefix, ModeName(settings.mode), settings.rope, settings.nativeReelIn, settings.airBrake,
-                  settings.airBrakeCutSpeed, settings.releaseCloseGrapple, settings.balancedGlide, settings.fineAim, settings.logging);
+                  settings.airBrakeCutSpeed, settings.releaseCloseGrapple, settings.balancedGlide, settings.fineAim, settings.skinThrusters,
+                  settings.logging);
     Log(line);
 }
 
@@ -277,7 +283,7 @@ void LoadSettings()
 {
     wchar_t path[MAX_PATH];
     const auto settings = SettingsPath(path) ? ReadSettings(path) : Settings{Mode::GlideCarry, false, true, true, 8.0f,
-                                                                           true, true, false, true};
+                                                                           true, true, false, true, false, true};
     OpenLog(L"JC2ParachuteMomentumFix.log", settings.logging);
     StoreSettings(settings);
     LogSettings("Loaded settings", settings);
@@ -1246,6 +1252,7 @@ void UpdateParachute(void* controller, bool sharedReady)
     }
     RefreshSettings();
     SyncFineAim();
+    SyncSkinThrusters();
     if (canopyInstalled && nativeReelIn)
         TryNativeReel(controller);
 }

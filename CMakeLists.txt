@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(JC2ParachuteMomentumFix VERSION 3.3.0 LANGUAGES CXX)
+project(JC2ParachuteMomentumFix VERSION 3.4.0 LANGUAGES CXX)
 
 if(NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 4)
     message(FATAL_ERROR "Build with MSVC for Win32.")
@@ -21,7 +21,7 @@ install(FILES LICENSE DESTINATION . RENAME JC2ParachuteImprovements-License.txt)
 
 include(CTest)
 if(BUILD_TESTING)
-    foreach(test IN ITEMS MomentumTests RopeTests FlightHookTests FineAimTests)
+    foreach(test IN ITEMS MomentumTests RopeTests FlightHookTests FineAimTests SkinThrusterTests)
         add_executable(${test} tests/${test}.cpp)
         target_include_directories(${test} PRIVATE src "../Asset Composition/sdk")
         target_compile_definitions(${test} PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)

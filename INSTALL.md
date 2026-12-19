@@ -8,7 +8,7 @@ Requires Asset Composition 0.9.2 or later, Just Cause 2 on Steam (Win32 1.0.0.2)
 
 1. Exit JC2. In Vortex, install the ZIP from Mods, select options and deploy. For a manual install, extract the files beside `JustCause2.exe`. You can skip the `fomod` folder.
 2. Keep `JC2ParachuteMomentumFix.asi` and `JC2ParachuteMomentumFix.ini` together in the game folder.
-3. Restart after INI changes. Set `Logging=1` under `[Momentum]` to create `JC2ParachuteMomentumFix.log`.
+3. Restart after INI changes. `RopeGrapple` changes apply on resume once Rico is out of the chute. Set `Logging=1` under `[Momentum]` to create `JC2ParachuteMomentumFix.log`.
 
 ## Upgrade From the Combined Plugin
 

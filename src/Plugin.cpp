@@ -22,6 +22,7 @@ namespace
 constexpr ULONGLONG kHandoffWindowMs = 100;
 constexpr ULONGLONG kTraceWindowMs = 1500;
 constexpr ULONGLONG kTraceIntervalMs = 100;
+constexpr ULONGLONG kSettingsRefreshMs = 1000;
 constexpr DWORD kAnimatedParachuteVtableRva = 0xAB4224;
 constexpr DWORD kCanopyCloseSlotRva = kAnimatedParachuteVtableRva + 0x1C;
 constexpr DWORD kCanopyCloseRva = 0x1A7230;
@@ -131,7 +132,7 @@ struct ReelHandoff
 SRWLOCK physicsTraceLock = SRWLOCK_INIT;
 PhysicsTrace physicsTrace{};
 Mode mode = Mode::GlideCarry;
-bool ropeEnabled;
+std::atomic<bool> ropeEnabled{};
 bool nativeReelIn;
 bool balancedGlideRequested;
 bool releaseCloseGrapple;
@@ -170,14 +171,24 @@ bool BalancedGlideActive()
     return ropeEnabled && balancedGlideRequested;
 }
 
+bool SettingsPath(wchar_t (&path)[MAX_PATH])
+{
+    return jc2::GameSettingsPath(path, "jc2.parachute-improvements", L"JC2ParachuteMomentumFix.ini");
+}
+
+bool ReadRopeGrapple(const wchar_t* path)
+{
+    return GetPrivateProfileIntW(L"Momentum", L"RopeGrapple", 0, path) == 1;
+}
+
 void LoadSettings()
 {
     wchar_t path[MAX_PATH];
-    if (!jc2::GameSettingsPath(path, "jc2.parachute-improvements", L"JC2ParachuteMomentumFix.ini"))
+    if (!SettingsPath(path))
         return;
 
     loggingEnabled = jc2::logging::Enabled(path, L"Momentum");
-    ropeEnabled = GetPrivateProfileIntW(L"Momentum", L"RopeGrapple", 0, path) == 1;
+    ropeEnabled = ReadRopeGrapple(path);
     nativeReelIn = GetPrivateProfileIntW(L"Momentum", L"NativeReelIn", 1, path) == 1;
     airBrake = GetPrivateProfileIntW(L"Momentum", L"AirBrake", 1, path) == 1;
     airBrakeCutSpeed = static_cast<float>(std::clamp(
@@ -1101,6 +1112,32 @@ float SubmitGlideVelocity(void* character, Velocity velocity, float brakeLimit)
 }
 
 
+/// Applies a saved Rope Grapple change while the local player is out of the canopy with no tracked rope.
+/// <remarks>Controller thread only. Reads the settings file at most once per kSettingsRefreshMs.</remarks>
+void RefreshRopeGrapple()
+{
+    static ULONGLONG nextRead{};
+    const auto now = GetTickCount64();
+    if (now < nextRead)
+        return;
+    nextRead = now + kSettingsRefreshMs;
+
+    const auto player = FindLocalPlayer();
+    if (!player.owner || InParachute(player.owner))
+        return;
+    AcquireSRWLockShared(&ropeLock);
+    const bool roped = trackedRope.wire || reelHandoff.rope.wire || transferredReel.wire;
+    ReleaseSRWLockShared(&ropeLock);
+    wchar_t path[MAX_PATH];
+    if (roped || !SettingsPath(path))
+        return;
+
+    const bool enabled = ReadRopeGrapple(path);
+    if (ropeEnabled.exchange(enabled) != enabled)
+        Log(enabled ? "Parachute rope grappling was enabled from the saved settings.\r\n"
+                    : "Parachute rope grappling was disabled from the saved settings.\r\n");
+}
+
 void UpdateParachute(void* controller, bool sharedReady)
 {
     const jc2::HandlerScope handler("ParachuteMomentumFix::UpdateParachute");
@@ -1108,20 +1145,20 @@ void UpdateParachute(void* controller, bool sharedReady)
     {
         canopyAttempted = true;
         controllerThread.store(GetCurrentThreadId());
-        const NativeSlot launch[]{{kCanopyLaunchSlotRva, kCanopyLaunchRva, reinterpret_cast<void*>(&UpdateCanopyLaunch)}};
         const NativeSlot tracked[]{
-            launch[0],
+            {kCanopyLaunchSlotRva, kCanopyLaunchRva, reinterpret_cast<void*>(&UpdateCanopyLaunch)},
             {kCanopyCloseSlotRva, kCanopyCloseRva, reinterpret_cast<void*>(&CloseTrackedCanopy)},
             {kCanopyCloseSlotRva + sizeof(void*), kCanopyCloseNowRva, reinterpret_cast<void*>(&CloseTrackedCanopyNow)},
         };
-        canopyInstalled = sharedReady && ((mode == Mode::GlideCarry || ropeEnabled || nativeReelIn || airBrake) ?
-            InstallSlots(tracked) : InstallSlots(launch));
+        canopyInstalled = sharedReady && InstallSlots(tracked);
         Log(canopyInstalled ? "Parachute callbacks attached on the native player controller thread.\r\n" :
                              "Parachute callbacks were unavailable.\r\n");
-        if (canopyInstalled && loggingEnabled && ropeEnabled &&
+        if (canopyInstalled && loggingEnabled &&
             !SwapSlot(kWireVtableRva, reinterpret_cast<void*>(&TraceWireDeletion), image + kDeleteWireRva))
             Log("Native wire deletion diagnostics could not attach.\r\n");
     }
+    if (canopyInstalled)
+        RefreshRopeGrapple();
     if (canopyInstalled && nativeReelIn)
         TryNativeReel(controller);
 }

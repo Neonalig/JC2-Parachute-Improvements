@@ -30,14 +30,30 @@ bool CheckPeer(void** slot, bool parachuteFirst)
         *slot == previous && !nextAim.load();
 }
 
-bool CheckRollback(BYTE* fixture)
+// A slot another mod hooked first, such as a Hoverboard physics hook, is chained rather than refused.
+bool CheckChain(BYTE* fixture)
 {
     auto** first = reinterpret_cast<void**>(fixture + 0x100);
     auto** second = reinterpret_cast<void**>(fixture + 0x104);
     *first = fixture + 0x400;
     *second = fixture + 0x800;
-    const NativeSlot slots[]{{0x100, 0x400, fixture + 0x500}, {0x104, 0x404, fixture + 0x504}};
-    return !InstallSlots(slots) && *first == fixture + 0x400 && *second == fixture + 0x800;
+    std::atomic<const void*> nextFirst{};
+    std::atomic<const void*> nextSecond{};
+    const NativeSlot slots[]{{0x100, fixture + 0x500, &nextFirst}, {0x104, fixture + 0x504, &nextSecond}};
+    return InstallSlots(slots) && *first == fixture + 0x500 && *second == fixture + 0x504 &&
+        nextFirst.load() == fixture + 0x400 && nextSecond.load() == fixture + 0x800;
+}
+
+bool CheckRollback(BYTE* fixture)
+{
+    auto** first = reinterpret_cast<void**>(fixture + 0x100);
+    auto** second = reinterpret_cast<void**>(fixture + 0x104);
+    *first = fixture + 0x400;
+    *second = nullptr;
+    std::atomic<const void*> nextFirst{};
+    std::atomic<const void*> nextSecond{};
+    const NativeSlot slots[]{{0x100, fixture + 0x500, &nextFirst}, {0x104, fixture + 0x504, &nextSecond}};
+    return !InstallSlots(slots) && *first == fixture + 0x400 && !*second;
 }
 
 bool CheckExports(int count, wchar_t** paths)
@@ -77,9 +93,9 @@ int wmain(int argc, wchar_t** argv)
     FlightHooksV1 parachute{};
     FlightHooksV1 wingsuit{};
     const bool ok = CheckOwnership(slot, &parachute, nullptr) && CheckOwnership(slot, nullptr, &wingsuit) &&
-        CheckPeer(slot, true) && CheckPeer(slot, false) && CheckRollback(fixture);
+        CheckPeer(slot, true) && CheckPeer(slot, false) && CheckChain(fixture) && CheckRollback(fixture);
     VirtualFree(fixture, 0, MEM_RELEASE);
     if (!ok)
-        std::fputs("Shared flight callback ownership or rollback failed.\n", stderr);
+        std::fputs("Shared flight callback ownership, chaining or rollback failed.\n", stderr);
     return ok ? 0 : 1;
 }

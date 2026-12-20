@@ -26,10 +26,7 @@ constexpr ULONGLONG kTraceWindowMs = 1500;
 constexpr ULONGLONG kTraceIntervalMs = 100;
 constexpr DWORD kAnimatedParachuteVtableRva = 0xAB4224;
 constexpr DWORD kCanopyCloseSlotRva = kAnimatedParachuteVtableRva + 0x1C;
-constexpr DWORD kCanopyCloseRva = 0x1A7230;
-constexpr DWORD kCanopyCloseNowRva = 0x349000;
 constexpr DWORD kCanopyLaunchSlotRva = 0xAC2FF4;
-constexpr DWORD kCanopyLaunchRva = 0x1819E0;
 constexpr DWORD kReadAnchorRva = 0x278000;
 constexpr DWORD kParachuteExitCallerRva = 0x23A7D4;
 constexpr DWORD kCharacterEventRva = 0x33F7F0;
@@ -349,18 +346,22 @@ void EndGlide(void* canopy, const char* event, const void* caller)
     }
 }
 
+std::atomic<const void*> nextClose;
+std::atomic<const void*> nextCloseNow;
+std::atomic<const void*> nextLaunch;
+
 void __fastcall CloseTrackedCanopy(void* canopy)
 {
     const jc2::HandlerScope handler("ParachuteMomentumFix::CloseTrackedCanopy");
     EndGlide(canopy, "close", _ReturnAddress());
-    reinterpret_cast<CloseCanopy>(image + kCanopyCloseRva)(canopy);
+    reinterpret_cast<CloseCanopy>(const_cast<void*>(nextClose.load()))(canopy);
 }
 
 void __fastcall CloseTrackedCanopyNow(void* canopy)
 {
     const jc2::HandlerScope handler("ParachuteMomentumFix::CloseTrackedCanopyNow");
     EndGlide(canopy, "immediate close", _ReturnAddress());
-    reinterpret_cast<CloseCanopy>(image + kCanopyCloseNowRva)(canopy);
+    reinterpret_cast<CloseCanopy>(const_cast<void*>(nextCloseNow.load()))(canopy);
 }
 
 bool CarryCanopyVelocity(void* context, BYTE* input, Velocity& requested)
@@ -437,7 +438,7 @@ void CommitCanopyLaunch(void* character, Velocity velocity)
 void __fastcall UpdateCanopyLaunch(void* launch, void*, const void* playerRef)
 {
     const jc2::HandlerScope handler("ParachuteMomentumFix::UpdateCanopyLaunch");
-    const auto native = reinterpret_cast<CanopyLaunch>(image + kCanopyLaunchRva);
+    const auto native = reinterpret_cast<CanopyLaunch>(const_cast<void*>(nextLaunch.load()));
     const auto* owner = FindLocalPlayer().owner;
     const auto* character = playerRef ? ReadField<const BYTE*>(playerRef, 0) : nullptr;
     if (!owner || character != owner + kCharacterInterfaceOffset)
@@ -576,7 +577,7 @@ void TraceThrusters(const void* canopy, const Velocity& incoming, const Velocity
 void UpdateCanopyGlide(void* glide, const void* playerRef, void* input, bool wingsuitCut, bool suppressReel)
 {
     const jc2::HandlerScope handler("ParachuteMomentumFix::UpdateCanopyGlide");
-    const auto native = reinterpret_cast<CanopyGlide>(image + kCanopyGlideRva);
+    const auto native = reinterpret_cast<CanopyGlide>(const_cast<void*>(nextGlide.load()));
     const auto player = FindLocalPlayer();
     const auto* character = playerRef ? ReadField<const BYTE*>(playerRef, 0) : nullptr;
     if (!player.owner || character != player.owner + kCharacterInterfaceOffset)
@@ -1248,9 +1249,9 @@ void UpdateParachute(void* controller, bool sharedReady)
         canopyAttempted = true;
         controllerThread.store(GetCurrentThreadId());
         const NativeSlot tracked[]{
-            {kCanopyLaunchSlotRva, kCanopyLaunchRva, reinterpret_cast<void*>(&UpdateCanopyLaunch)},
-            {kCanopyCloseSlotRva, kCanopyCloseRva, reinterpret_cast<void*>(&CloseTrackedCanopy)},
-            {kCanopyCloseSlotRva + sizeof(void*), kCanopyCloseNowRva, reinterpret_cast<void*>(&CloseTrackedCanopyNow)},
+            {kCanopyLaunchSlotRva, reinterpret_cast<void*>(&UpdateCanopyLaunch), &nextLaunch},
+            {kCanopyCloseSlotRva, reinterpret_cast<void*>(&CloseTrackedCanopy), &nextClose},
+            {kCanopyCloseSlotRva + sizeof(void*), reinterpret_cast<void*>(&CloseTrackedCanopyNow), &nextCloseNow},
         };
         canopyInstalled = sharedReady && InstallSlots(tracked);
         Log(canopyInstalled ? "Parachute callbacks attached on the native player controller thread.\r\n" :

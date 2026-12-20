@@ -1,8 +1,7 @@
 {
   "name": "Parachute Improvements",
-  "package": "JC2-Parachute-Improvements",
   "requires": {
-    "JC2 Asset Composition": ">=0.20.0"
+    "Asset Composition": ">=0.27.3"
   },
   "category": "Movement",
   "description": "Keep momentum during grapple launches and opt into rope swings and balanced glide.",

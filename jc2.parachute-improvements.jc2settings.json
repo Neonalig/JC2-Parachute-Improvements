@@ -4,7 +4,7 @@
   "name": "Parachute Improvements",
   "section": "Momentum",
   "legacy": "JC2ParachuteMomentumFix.ini",
-  "asi": "JC2ParachuteMomentumFix.asi",
+  "asi": "ParachuteImprovements.asi",
   "frameworkVersion": "0.11.0",
   "settings": [
     {"key":"Mode","label":"Launch Momentum","default":"GlideCarry","description":"Choose how speed is carried into glide when Rico opens the parachute during a grapple reel.","group":"Parachute","choices":[{"value":"GlideCarry","label":"Glide Carry","chip":"Recommended","description":"Preserve forward speed across physics updates for a smoother launch."},{"value":"Native","label":"Native","chip":"Vanilla","description":"Use stock momentum, including sudden speed loss."},{"value":"PreRelease","label":"Pre-Release","description":"Carry horizontal speed measured just before the grapple releases."},{"value":"Threshold","label":"Threshold","description":"Restore horizontal speed only if it drops below half the saved speed."}],"apply":"resume"},

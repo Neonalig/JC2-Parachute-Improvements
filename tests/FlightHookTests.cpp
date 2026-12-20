@@ -77,7 +77,7 @@ bool CheckExports(int count, wchar_t** paths)
         const auto* name = std::wcsrchr(paths[i], L'\\') + 1;
         const bool parachute = _wcsicmp(name, kParachuteModule) == 0;
         const bool wingsuit = _wcsicmp(name, kWingsuitModule) == 0;
-        const bool tether = _wcsicmp(name, L"JC2IndependentTether.asi") == 0;
+        const bool tether = _wcsicmp(name, L"IndependentTether.asi") == 0;
         if (!(parachute || wingsuit || tether) ||
             !!GetProcAddress(module, kFlightHooksExport) != (parachute || wingsuit) ||
             !!GetProcAddress(module, "JC2ParachuteKeepsGrapplePivot") != parachute ||
@@ -96,7 +96,7 @@ int wmain(int argc, wchar_t** argv)
 
     const auto fixture = static_cast<BYTE*>(VirtualAlloc(nullptr, kPlayerAimSlotRva + sizeof(void*),
         MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-    if (!fixture || GetModuleHandleW(L"JC2IndependentTether.asi"))
+    if (!fixture || GetModuleHandleW(L"IndependentTether.asi"))
         return 1;
     image = fixture;
     auto** slot = reinterpret_cast<void**>(fixture + kPlayerAimSlotRva);

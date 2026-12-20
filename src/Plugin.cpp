@@ -282,7 +282,7 @@ void LoadSettings()
     wchar_t path[MAX_PATH];
     const auto settings = SettingsPath(path) ? ReadSettings(path) : Settings{Mode::GlideCarry, false, true, true, 8.0f,
                                                                            true, true, false, true, false, true};
-    OpenLog(L"JC2ParachuteMomentumFix.log", settings.logging);
+    OpenLog(L"ParachuteImprovements.log", settings.logging);
     StoreSettings(settings);
     LogSettings("Loaded settings", settings);
 }
@@ -1322,7 +1322,7 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
     if (!image)
         return;
 
-    Log("JC2 Parachute Improvements " JC2_FIX_VERSION " waiting for the native player controller.\r\n");
+    Log("Parachute Improvements " JC2_FIX_VERSION " waiting for the native player controller.\r\n");
     Log(RegisterPhysics() ? "Canopy carry registered on the four Havok Update sites.\r\n" :
                             "Could not register the canopy carry. It needs Asset Composition 0.20.0 or later.\r\n");
     hooksReady.store(true);

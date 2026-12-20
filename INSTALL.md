@@ -7,12 +7,12 @@ Requires Asset Composition 0.20.0 or later, Just Cause 2 on Steam (Win32 1.0.0.2
 ## Install
 
 1. Exit JC2. In Vortex, install the ZIP from Mods, select options and deploy. For a manual install, extract the files beside `JustCause2.exe`. You can skip the `fomod` folder.
-2. Keep `JC2ParachuteMomentumFix.asi` and `JC2ParachuteMomentumFix.ini` together in the game folder.
-3. Saved changes apply on resume. `AirBrakeCutSpeed` and `Logging` apply at once; the rest wait until Rico is out of the chute with no grapple attached. Set `Logging=1` under `[Momentum]` to create `JC2ParachuteMomentumFix.log`. Edits made to the INI outside the Mods menu still need a restart.
+2. Keep `ParachuteImprovements.asi` and `JC2ParachuteMomentumFix.ini` together in the game folder.
+3. Saved changes apply on resume. `AirBrakeCutSpeed` and `Logging` apply at once; the rest wait until Rico is out of the chute with no grapple attached. Set `Logging=1` under `[Momentum]` to create `ParachuteImprovements.log`. Edits made to the INI outside the Mods menu still need a restart.
 
 ## Upgrade From the Combined Plugin
 
-1. Back up `JC2ParachuteMomentumFix.ini` outside the game folder. Disable or uninstall the old combined package in Vortex and purge its files. For a manual install, remove the old ASI and INI, including any ASI copy in `scripts` or `plugins`. Remove the old `JC2AssetComposition/mods/wingsuit.jc2mod.json` contribution.
+1. Back up `JC2ParachuteMomentumFix.ini` outside the game folder. Disable or uninstall the old combined package in Vortex and purge its files. For a manual install, remove the old ASI and INI, including any ASI copy in `scripts` or `plugins`. Remove the old `AssetComposition/mods/wingsuit.jc2mod.json` contribution.
 2. Install Parachute Improvements. Its canopy ASI and INI retain the original names. Copy tuned values from the old `[Momentum]` section into the installed INI.
 3. To keep Wingsuit, install its separate package. Copy `[Wingsuit]` and `[WingsuitBooster]` into `JC2Wingsuit.ini`, or merge their values with the new file. Set each mod's logging separately. Asset Composition retains your bindings. Asset Composition owns `compose.enabled`.
 

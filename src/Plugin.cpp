@@ -17,6 +17,7 @@
 #include "FineAim.h"
 #include "SkinThrusters.h"
 #include "JC2Controls.h"
+#include "JC2Hooks.h"
 
 namespace
 {
@@ -384,6 +385,31 @@ bool CarryCanopyVelocity(void* context, BYTE* input, Velocity& requested)
         return false;
     std::memcpy(input + 0x10, &command, sizeof(command));
     return true;
+}
+
+void __cdecl CarryPhysics(jc2::HookCallV1* call)
+{
+    auto* context = jc2::HookArg<void*>(call, 0);
+    auto* input = jc2::HookArg<BYTE*>(call, 1);
+    Velocity requested{};
+    const bool restore = context && input && call->args[2] && CarryCanopyVelocity(context, input, requested);
+    call->next(call);
+    if (restore)
+        std::memcpy(input + 0x10, &requested, sizeof(requested));
+}
+
+bool RegisterPhysics()
+{
+    // The wingsuit's launch and glide wrap the canopy carry.
+    static constexpr jc2::HookLinkV1 links[]{{jc2::HookRelation::After, "jc2.wingsuit"}};
+    bool registered = true;
+    for (unsigned i = 0; i < std::size(jc2::kHavokStepSites); i += 2)
+    {
+        const jc2::HookRegistrationV1 registration{jc2::kHavokStepSites[i], "jc2.parachute-improvements",
+            &CarryPhysics, nullptr, links, static_cast<std::uint32_t>(std::size(links)), 0};
+        registered = jc2::RegisterHook(registration) && registered;
+    }
+    return registered;
 }
 
 bool AdjustLaunchVelocity(void* character, Velocity& velocity)
@@ -1282,7 +1308,7 @@ extern "C" __declspec(dllexport) const FlightHooksV1* __cdecl JC2GetFlightHooksV
     if (!hooksReady.load())
         return nullptr;
     static const FlightHooksV1 hooks{reinterpret_cast<const void*>(&DispatchAim), nullptr, &UpdateParachute,
-        nullptr, &CarryCanopyVelocity,
+        nullptr, nullptr,
         &UpdateCanopyGlide, nullptr, nullptr, &BlockReelInput, &BlockReel};
     return &hooks;
 }
@@ -1297,6 +1323,8 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
         return;
 
     Log("JC2 Parachute Improvements " JC2_FIX_VERSION " waiting for the native player controller.\r\n");
+    Log(RegisterPhysics() ? "Canopy carry registered on the four Havok Update sites.\r\n" :
+                            "Could not register the canopy carry. It needs Asset Composition 0.20.0 or later.\r\n");
     hooksReady.store(true);
     WatchForLocalPlayer();
 }

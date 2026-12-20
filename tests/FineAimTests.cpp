@@ -31,7 +31,7 @@ bool CheckLifecycle(BYTE* fixture)
 {
     std::memcpy(fixture + 0x1C2665, kPress, sizeof(kPress));
     std::memcpy(fixture + 0x1C2928, kCancel, sizeof(kCancel));
-    if (!FineAimSupported(fixture) || !Stock(fixture))
+    if (!Stock(fixture))
         return false;
 
     // Off is the default and leaves the stock calls alone.
@@ -43,7 +43,7 @@ bool CheckLifecycle(BYTE* fixture)
     {
         parachuteFineAim = true;
         SyncFineAim();
-        if (!Hooked(fixture) || !FineAimSupported(fixture))
+        if (!Hooked(fixture))
             return false;
         parachuteFineAim = false;
         SyncFineAim();
@@ -51,25 +51,26 @@ bool CheckLifecycle(BYTE* fixture)
             return false;
     }
 
-    // A foreign patch in the update keeps both stock calls.
-    fixture[0x1C2930] ^= 1;
-    parachuteFineAim = true;
-    SyncFineAim();
-    const bool rejected = !FineAimSupported(fixture) && Stock(fixture) && !aimBlockedCalls.Active();
-    fixture[0x1C2930] ^= 1;
-    if (!rejected)
-        return false;
-
-    // A different call target at the cancel site rolls back the attached state check.
-    parachuteFineAim = false;
-    SyncFineAim();
+    // A call another mod hooked first is chained and restored when turned off.
     auto& cancel = *reinterpret_cast<DWORD*>(fixture + kAimCancelSites[0] + 1);
     cancel += 0x10;
     parachuteFineAim = true;
     SyncFineAim();
+    if (!Hooked(fixture) || nextSetAimMode != kSetAimModeRva + 0x10)
+        return false;
+    parachuteFineAim = false;
+    SyncFineAim();
+    if (Target(fixture, kAimCancelSites[0]) != reinterpret_cast<DWORD>(fixture + kSetAimModeRva + 0x10))
+        return false;
+    cancel -= 0x10;
+
+    // A cancel site that is not a call rolls back the attached state check.
+    fixture[kAimCancelSites[0]] = 0x90;
+    parachuteFineAim = true;
+    SyncFineAim();
     const bool rolledBack = !aimBlockedCalls.Active() && !aimCancelCalls.Active() &&
         Target(fixture, kAimBlockedSites[0]) == reinterpret_cast<DWORD>(fixture + kAimBlockedRva);
-    cancel -= 0x10;
+    fixture[kAimCancelSites[0]] = 0xE8;
     return rolledBack;
 }
 }

@@ -988,6 +988,9 @@ bool BlockReel(const BYTE* owner)
     return device && ParachuteUsesRope(owner) && FixedPlayerWire(device, owner);
 }
 
+/// Wire deletion callback the trace forwards to: the stock one, or another mod's hook found in the slot.
+void* nextDeleteWire;
+
 void* __fastcall TraceWireDeletion(void* wire, void*, unsigned flags)
 {
     const jc2::HandlerScope handler("ParachuteMomentumFix::TraceWireDeletion");
@@ -1016,7 +1019,7 @@ void* __fastcall TraceWireDeletion(void* wire, void*, unsigned flags)
         Log(line);
     }
 
-    return reinterpret_cast<DeleteWire>(image + kDeleteWireRva)(wire, flags);
+    return reinterpret_cast<DeleteWire>(nextDeleteWire)(wire, flags);
 }
 
 void CheckInactiveRope(const GlideRopeStep& step)
@@ -1188,7 +1191,10 @@ void AttachWireTrace()
     if (wireTraceAttempted || !canopyInstalled || !LoggingEnabled())
         return;
     wireTraceAttempted = true;
-    if (!SwapSlot(kWireVtableRva, reinterpret_cast<void*>(&TraceWireDeletion), image + kDeleteWireRva))
+    nextDeleteWire = ReadField<void*>(image, kWireVtableRva);
+    if (nextDeleteWire != image + kDeleteWireRva)
+        Log("Native wire deletion slot already holds another mod's hook. Chained to it.\r\n");
+    if (!SwapSlot(kWireVtableRva, reinterpret_cast<void*>(&TraceWireDeletion), nextDeleteWire))
         Log("Native wire deletion diagnostics could not attach.\r\n");
 }
 

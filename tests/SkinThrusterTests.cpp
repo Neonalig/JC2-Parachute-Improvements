@@ -101,29 +101,16 @@ void CheckMarket()
     Expect(ThrustersUnlocked(market), "unlocked thrusters in the second list");
 }
 
-void CheckLoan()
+void CheckLookups()
 {
     BYTE skin[kDefinitionSize]{};
     BYTE thrusters[kDefinitionSize]{};
-    for (std::size_t i = 0; i < kDefinitionSize; ++i)
-    {
-        skin[i] = static_cast<BYTE>(i);
-        thrusters[i] = static_cast<BYTE>(0xFF - i);
-    }
     thrusters[kThrusterFlag] = 1;
-    skin[kThrusterFlag] = 0;
-    BYTE before[kDefinitionSize];
-    std::memcpy(before, skin, sizeof(skin));
-    {
-        const LoanedThrusters loan(skin, thrusters);
-        Expect(skin[kThrusterFlag] == 1, "the loan sets the thruster flag");
-        Expect(!std::memcmp(skin + kThrusterFlag, thrusters + kThrusterFlag, kThrusterEnd - kThrusterFlag),
-               "the loan copies the thruster block");
-        Expect(!std::memcmp(skin, before, kThrusterFlag), "the loan keeps the canopy model and animations");
-        Expect(!std::memcmp(skin + kThrusterEnd, before + kThrusterEnd, kDefinitionSize - kThrusterEnd),
-               "the loan keeps the owner field");
-    }
-    Expect(!std::memcmp(skin, before, sizeof(skin)), "the loan restores the borrowed bytes");
+    Expect(NeedsThrusters(true, skin), "a skin the game applies takes the thrusters");
+    Expect(!NeedsThrusters(false, skin), "a skin stays plain when thrusters are unwanted");
+    Expect(!NeedsThrusters(true, thrusters), "the thruster parachute keeps its own block");
+    for (const auto site : kCanopyFindSites)
+        Expect(((site + 1) & 7) <= 4, "each lookup call displacement fits one aligned word");
 }
 }
 
@@ -133,6 +120,6 @@ int main()
     CheckStrings();
     CheckDefinitions();
     CheckMarket();
-    CheckLoan();
+    CheckLookups();
     return failures ? 1 : 0;
 }

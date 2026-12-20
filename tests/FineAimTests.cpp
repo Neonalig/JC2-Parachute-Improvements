@@ -56,7 +56,9 @@ bool CheckLifecycle(BYTE* fixture)
     cancel += 0x10;
     parachuteFineAim = true;
     SyncFineAim();
-    if (!Hooked(fixture) || nextSetAimMode != kSetAimModeRva + 0x10)
+    if (!Hooked(fixture) ||
+        aimCancelCalls.Next<SetAimMode>(fixture + kAimCancelSites[0] + 5) !=
+            reinterpret_cast<SetAimMode>(fixture + kSetAimModeRva + 0x10))
         return false;
     parachuteFineAim = false;
     SyncFineAim();

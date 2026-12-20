@@ -1292,11 +1292,8 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI()
 
     LoadSettings();
     image = reinterpret_cast<const BYTE*>(GetModuleHandleW(nullptr));
-    if (!image || !SupportedImage())
-    {
-        Log("JC2 Parachute Improvements: unsupported executable or overlapping patch.\r\n");
+    if (!image)
         return;
-    }
 
     Log("JC2 Parachute Improvements " JC2_FIX_VERSION " waiting for the native player controller.\r\n");
     hooksReady.store(true);

@@ -20,28 +20,6 @@ std::atomic<bool> parachuteFineAim{};
 jc2::GameplayCalls aimBlockedCalls;
 jc2::GameplayCalls aimCancelCalls;
 unsigned keptAimMode;
-// RVA each fine aim hook forwards to: the stock function, or another mod's hook found at the call.
-DWORD nextAimBlocked = kAimBlockedRva;
-DWORD nextSetAimMode = kSetAimModeRva;
-
-/// Points a call hook at the RVA its site calls now, so a hook another mod placed first keeps running.
-void ChainAimCall(DWORD site, DWORD stock, const void* hook, DWORD& next)
-{
-    if (image[site] != 0xE8)
-        return;
-    const DWORD target = site + 5 + ReadField<DWORD>(image, site + 1);
-    if (image + target == hook)
-        return;
-    if (target != stock && target != next)
-    {
-        char line[128];
-        std::snprintf(line, sizeof(line), "Fine aim call 0x%06lX already calls %p instead of the stock function. "
-                      "Chained to it.\r\n", 0x400000 + site, static_cast<const void*>(image + target));
-        Log(line);
-    }
-    next = target;
-}
-
 bool ParachuteAimAllowed(const BYTE* character)
 {
     return parachuteFineAim && character && character == LocalPlayerOwner() && InParachute(character) &&
@@ -80,7 +58,7 @@ void LogAimCamera(const char* event, unsigned aimMode)
 bool __fastcall CheckAimBlocked(const BYTE* character, void*)
 {
     const jc2::HandlerScope handler("ParachuteMomentumFix::CheckAimBlocked");
-    const bool blocked = reinterpret_cast<AimBlocked>(image + nextAimBlocked)(character);
+    const bool blocked = aimBlockedCalls.Next<AimBlocked>(_ReturnAddress())(character);
     if (!blocked || !aimBlockedCalls.Active() || !ParachuteAimAllowed(character))
         return blocked;
     const auto* manager = ReadField<const BYTE*>(image, kPlayerManagerSlotRva);
@@ -104,7 +82,7 @@ void __fastcall CancelAim(void* tracker, void*, BYTE* character, unsigned aimMod
         return;
     }
     keptAimMode = 0;
-    reinterpret_cast<SetAimMode>(image + nextSetAimMode)(tracker, character, aimMode);
+    aimCancelCalls.Next<SetAimMode>(_ReturnAddress())(tracker, character, aimMode);
 }
 
 /// Attaches or restores the two fine aim calls to match Parachute Fine Aim.
@@ -122,24 +100,22 @@ void SyncFineAim()
     if (!wanted)
     {
         const bool blockedRestored = !aimBlockedCalls.Active() ||
-            aimBlockedCalls.Suspend(base, kAimBlockedSites, nextAimBlocked, &CheckAimBlocked);
+            aimBlockedCalls.Suspend(base, kAimBlockedSites, kAimBlockedRva, &CheckAimBlocked);
         const bool cancelRestored = !aimCancelCalls.Active() ||
-            aimCancelCalls.Suspend(base, kAimCancelSites, nextSetAimMode, &CancelAim);
+            aimCancelCalls.Suspend(base, kAimCancelSites, kSetAimModeRva, &CancelAim);
         keptAimMode = 0;
         Log(blockedRestored && cancelRestored ? "Parachute Fine Aim is off. Stock fine aim checks restored.\r\n"
                                               : "Parachute Fine Aim could not restore every stock call.\r\n");
         return;
     }
-    ChainAimCall(kAimBlockedSites[0], kAimBlockedRva, reinterpret_cast<const void*>(&CheckAimBlocked), nextAimBlocked);
-    ChainAimCall(kAimCancelSites[0], kSetAimModeRva, reinterpret_cast<const void*>(&CancelAim), nextSetAimMode);
-    if (!aimBlockedCalls.Resume(base, kAimBlockedSites, nextAimBlocked, &CheckAimBlocked))
+    if (!aimBlockedCalls.Resume(base, kAimBlockedSites, kAimBlockedRva, &CheckAimBlocked))
     {
         Log("Parachute Fine Aim could not attach the aim state check.\r\n");
         return;
     }
-    if (!aimCancelCalls.Resume(base, kAimCancelSites, nextSetAimMode, &CancelAim))
+    if (!aimCancelCalls.Resume(base, kAimCancelSites, kSetAimModeRva, &CancelAim))
     {
-        aimBlockedCalls.Suspend(base, kAimBlockedSites, nextAimBlocked, &CheckAimBlocked);
+        aimBlockedCalls.Suspend(base, kAimBlockedSites, kAimBlockedRva, &CheckAimBlocked);
         Log("Parachute Fine Aim could not attach the aim cancel. Both calls restored.\r\n");
         return;
     }

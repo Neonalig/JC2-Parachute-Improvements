@@ -56,6 +56,16 @@ bool CheckRollback(BYTE* fixture)
     return !InstallSlots(slots) && *first == fixture + 0x400 && !*second;
 }
 
+// A slot that already holds the dispatcher is never chained to itself.
+bool CheckSelf(BYTE* fixture)
+{
+    auto** first = reinterpret_cast<void**>(fixture + 0x100);
+    *first = fixture + 0x500;
+    std::atomic<const void*> nextFirst{fixture + 0x400};
+    const NativeSlot slots[]{{0x100, fixture + 0x500, &nextFirst}};
+    return !InstallSlots(slots) && *first == fixture + 0x500 && nextFirst.load() == fixture + 0x400;
+}
+
 bool CheckExports(int count, wchar_t** paths)
 {
     for (int i = 0; i < count; ++i)
@@ -93,7 +103,8 @@ int wmain(int argc, wchar_t** argv)
     FlightHooksV1 parachute{};
     FlightHooksV1 wingsuit{};
     const bool ok = CheckOwnership(slot, &parachute, nullptr) && CheckOwnership(slot, nullptr, &wingsuit) &&
-        CheckPeer(slot, true) && CheckPeer(slot, false) && CheckChain(fixture) && CheckRollback(fixture);
+        CheckPeer(slot, true) && CheckPeer(slot, false) && CheckChain(fixture) && CheckRollback(fixture) &&
+        CheckSelf(fixture);
     VirtualFree(fixture, 0, MEM_RELEASE);
     if (!ok)
         std::fputs("Shared flight callback ownership, chaining or rollback failed.\n", stderr);

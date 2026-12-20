@@ -1,0 +1,12 @@
+{
+  "name": "Parachute Improvements",
+  "package": "JC2-Parachute-Improvements",
+  "requires": {
+    "JC2 Asset Composition": ">=0.7.5"
+  },
+  "category": "Movement",
+  "description": "Keep momentum during grapple launches and opt into rope swings and balanced glide. Requires a Win32 ASI loader. Requires JC2 Asset Composition 0.7.5 or later.",
+  "build": {
+    "kind": "cmake"
+  }
+}

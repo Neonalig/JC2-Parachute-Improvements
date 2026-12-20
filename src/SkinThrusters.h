@@ -22,6 +22,7 @@ constexpr DWORD kThrusterAssignRva = 0x27BD60;
 // DefinitionFind calls whose result the game passes straight to the canopy rebuild: player setup, the
 // parachute change event and save load. The change event never updates kPlayerActiveParachute.
 constexpr DWORD kCanopyFindSites[]{0x1BEF50, 0x306F52, 0x311471};
+constexpr DWORD kChangeEventFindSite = 0x306F52;
 constexpr std::size_t kDefinitionOwner = 0x104;
 constexpr std::size_t kCanopyThrusters = 0x6C;
 constexpr std::size_t kPlayerDefinitions = 0x674;
@@ -167,7 +168,20 @@ bool __fastcall FindCanopyDefinition(const BYTE* definitions, void*, unsigned id
     if (!canopyFindCalls.Active())
         return true;
     shownParachute.store(id);
-    const auto* lender = WantedLender(definitions - kPlayerDefinitions);
+    auto* player = const_cast<BYTE*>(definitions - kPlayerDefinitions);
+    // The change event leaves the active parachute stale, so the death save and the reload rebuild the old skin.
+    if (_ReturnAddress() == image + kChangeEventFindSite + 5 && ReadField<unsigned>(player, kPlayerActiveParachute) != id)
+    {
+        if (LoggingEnabled())
+        {
+            char line[128];
+            std::snprintf(line, sizeof(line), "Stored parachute %08X as the active parachute, was %08X.\r\n", id,
+                          ReadField<unsigned>(player, kPlayerActiveParachute));
+            Log(line);
+        }
+        std::memcpy(player + kPlayerActiveParachute, &id, sizeof(id));
+    }
+    const auto* lender = WantedLender(player);
     if (NeedsThrusters(lender != nullptr, definition))
     {
         LendThrusters(definition, lender);

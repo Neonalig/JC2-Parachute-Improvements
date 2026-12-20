@@ -5,7 +5,7 @@
     "JC2 Asset Composition": ">=0.20.0"
   },
   "category": "Movement",
-  "description": "Keep momentum during grapple launches and opt into rope swings and balanced glide. Requires a Win32 ASI loader. Requires JC2 Asset Composition 0.20.0 or later.",
+  "description": "Keep momentum during grapple launches and opt into rope swings and balanced glide.",
   "build": {
     "kind": "cmake"
   }

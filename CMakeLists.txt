@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(JC2ParachuteMomentumFix VERSION 3.4.5 LANGUAGES CXX)
+project(JC2ParachuteMomentumFix VERSION 3.4.6 LANGUAGES CXX)
 
 if(NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 4)
     message(FATAL_ERROR "Build with MSVC for Win32.")

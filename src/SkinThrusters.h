@@ -5,6 +5,7 @@
 #include "JC2GameplayCall.h"
 
 #include <intrin.h>
+#include <string>
 #include <string_view>
 
 namespace
@@ -25,6 +26,8 @@ constexpr DWORD kCanopyFindSites[]{0x1BEF50, 0x306F52, 0x311471};
 constexpr DWORD kChangeEventFindSite = 0x306F52;
 constexpr std::size_t kDefinitionOwner = 0x104;
 constexpr std::size_t kCanopyThrusters = 0x6C;
+constexpr std::size_t kCanopyModel = 0x70;
+constexpr std::size_t kDefinitionModel = 0x08;
 constexpr std::size_t kPlayerDefinitions = 0x674;
 constexpr std::size_t kPlayerActiveParachute = 0x2BC;
 constexpr std::size_t kPlayerMarket = 0x3BC;
@@ -39,8 +42,7 @@ using ThrusterAssign = void*(__thiscall*)(void*, const void*);
 
 std::atomic<bool> skinThrusters{true};
 jc2::GameplayCalls canopyFindCalls;
-// Parachute id the canopy was last built from, recorded at the canopy lookups. Zero until the first one.
-std::atomic<unsigned> shownParachute{};
+std::atomic<unsigned> canopyGeneration{};
 
 enum class ThrusterAction
 {
@@ -51,9 +53,13 @@ enum class ThrusterAction
 
 /// Chooses how to rebuild the canopy for the active parachute.
 /// <remarks>A parachute that ships its own thrusters is never changed.</remarks>
-ThrusterAction PlanThrusters(bool wanted, bool activeHasThrusters, bool canopyHasThrusters)
+ThrusterAction PlanThrusters(bool wanted, bool activeHasThrusters, bool canopyHasThrusters, bool restoreSkin = false)
 {
-    if (activeHasThrusters || wanted == canopyHasThrusters)
+    if (activeHasThrusters)
+        return ThrusterAction::None;
+    if (wanted && restoreSkin)
+        return ThrusterAction::Add;
+    if (wanted == canopyHasThrusters)
         return ThrusterAction::None;
     return wanted ? ThrusterAction::Add : ThrusterAction::Remove;
 }
@@ -135,10 +141,23 @@ struct ThrusterSync
 {
     ULONGLONG nextCheck;
     const void* canopy;
+    const void* owner;
+    unsigned generation;
     unsigned shownId;
-    bool canopyHasThrusters;
     bool wanted;
     bool settled;
+    bool hasThrusters;
+    std::string model;
+
+    bool NeedsRefresh(const void* current, const void* character, unsigned revision, unsigned id) const
+    {
+        return !settled || canopy != current || owner != character || generation != revision || shownId != id;
+    }
+
+    bool Matches(bool enabled, bool installed, std::string_view currentModel) const
+    {
+        return wanted == enabled && hasThrusters == installed && model == currentModel;
+    }
 };
 
 ThrusterSync thrusterSync{};
@@ -167,7 +186,9 @@ bool __fastcall FindCanopyDefinition(const BYTE* definitions, void*, unsigned id
         return false;
     if (!canopyFindCalls.Active())
         return true;
-    shownParachute.store(id);
+    // Save load can skip CanopyApply after a successful lookup, even on a reused canopy.
+    if (_ReturnAddress() != image + kChangeEventFindSite + 5)
+        ++canopyGeneration;
     auto* player = const_cast<BYTE*>(definitions - kPlayerDefinitions);
     // The change event leaves the active parachute stale, so the death save and the reload rebuild the old skin.
     if (_ReturnAddress() == image + kChangeEventFindSite + 5 && ReadField<unsigned>(player, kPlayerActiveParachute) != id)
@@ -221,27 +242,25 @@ void SyncSkinThrusters()
     if (!canopy || ReadField<const BYTE*>(canopy, 0) != image + kAnimatedCanopyVtableRva)
         return;
 
-    // Player setup and save load store the id they build; only the change event leaves it stale.
-    const auto recorded = shownParachute.load();
-    const auto shownId = recorded ? recorded : ReadField<unsigned>(player, kPlayerActiveParachute);
+    const auto shownId = ReadField<unsigned>(player, kPlayerActiveParachute);
+    const auto generation = canopyGeneration.load();
+    const bool refresh = thrusterSync.NeedsRefresh(canopy, owner, generation, shownId);
     const bool canopyHasThrusters = ReadField<const void*>(canopy, kCanopyThrusters) != nullptr;
     const auto* lender = WantedLender(player);
     const bool wanted = lender != nullptr;
-    if (LoggingEnabled() && (!thrusterSync.settled || thrusterSync.wanted != wanted))
+    const auto currentModel = NativeString(canopy + kCanopyModel);
+    if (!refresh && thrusterSync.Matches(wanted, canopyHasThrusters, currentModel))
+        return;
+    if (LoggingEnabled() && (refresh || thrusterSync.wanted != wanted))
     {
         const auto* installed = FindThrusterDefinition(player + kPlayerDefinitions);
         char line[192];
         std::snprintf(line, sizeof(line), "Thrusters With Skins: setting %u, thruster parachute %s, market item %s, "
-                      "shown parachute %08X.\r\n", static_cast<unsigned>(skinThrusters.load()),
+                      "selected parachute %08X, generation %u.\r\n", static_cast<unsigned>(skinThrusters.load()),
                       installed ? "installed" : "missing",
-                      installed && ThrustersUnlocked(player + kPlayerMarket) ? "unlocked" : "locked or missing", shownId);
+                      installed && ThrustersUnlocked(player + kPlayerMarket) ? "unlocked" : "locked or missing", shownId, generation);
         Log(line);
     }
-    if (thrusterSync.settled && thrusterSync.canopy == canopy && thrusterSync.shownId == shownId &&
-        thrusterSync.canopyHasThrusters == canopyHasThrusters && thrusterSync.wanted == wanted)
-        return;
-    thrusterSync = {thrusterSync.nextCheck, canopy, shownId, canopyHasThrusters, wanted, true};
-
     NativeDefinition shown;
     if (!reinterpret_cast<DefinitionFind>(image + kDefinitionFindRva)(player + kPlayerDefinitions, shownId,
                                                                         shown.data()))
@@ -249,7 +268,14 @@ void SyncSkinThrusters()
         LogThrusterApply("Thrusters With Skins found no definition for the shown parachute", shownId, 0);
         return;
     }
-    const auto action = PlanThrusters(wanted, ReadField<BYTE>(shown.data(), kThrusterFlag) != 0, canopyHasThrusters);
+    const auto model = NativeString(shown.data() + kDefinitionModel);
+    if (model.empty())
+        return;
+    const bool mismatch = model != currentModel;
+    thrusterSync = {thrusterSync.nextCheck, canopy, owner, generation, shownId, wanted, true,
+                    canopyHasThrusters, std::string(currentModel)};
+    const auto action = PlanThrusters(wanted, ReadField<BYTE>(shown.data(), kThrusterFlag) != 0,
+                                      canopyHasThrusters, refresh || mismatch);
     if (action == ThrusterAction::None)
         return;
 
@@ -258,9 +284,16 @@ void SyncSkinThrusters()
     if (action == ThrusterAction::Add)
         LendThrusters(shown.data(), lender);
     reinterpret_cast<CanopyApply>(image + kCanopyApplyRva)(canopy, shown.data());
-    thrusterSync.canopyHasThrusters = ReadField<const void*>(canopy, kCanopyThrusters) != nullptr;
-    if (thrusterSync.canopyHasThrusters != (action == ThrusterAction::Add))
+    const bool applied = ReadField<const void*>(canopy, kCanopyThrusters) != nullptr;
+    thrusterSync.hasThrusters = applied;
+    thrusterSync.model = NativeString(canopy + kCanopyModel);
+    if (model != thrusterSync.model)
+        LogThrusterApply("The canopy model still differs from the selected skin", shownId, lenderId);
+    else if (applied != (action == ThrusterAction::Add))
         LogThrusterApply("The canopy rebuild left the thrusters unchanged", shownId, lenderId);
+    else if (action == ThrusterAction::Add && canopyHasThrusters)
+        LogThrusterApply(mismatch ? "Restored the selected canopy model" : "Reapplied the selected skin with thrusters",
+                         shownId, lenderId);
     else
         LogThrusterApply(action == ThrusterAction::Add ? "Added thrusters to the shown parachute"
                                                        : "Removed borrowed thrusters from the shown parachute",

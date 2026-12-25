@@ -49,6 +49,24 @@ void CheckPlan()
     Expect(PlanThrusters(true, true, true) == ThrusterAction::None, "the thruster parachute keeps its own thrusters");
 }
 
+void CheckRespawn()
+{
+    BYTE canopy[0xA0]{};
+    BYTE owner{}, replacement{};
+    const ThrusterSync state{0, canopy, &owner, 1, 42, true, true, true, "skin"};
+    Expect(!state.NeedsRefresh(canopy, &owner, 1, 42) && state.Matches(true, true, "skin"),
+           "an unchanged canopy stays settled");
+    Expect(state.NeedsRefresh(canopy, &owner, 2, 42), "save reload can reuse both addresses");
+    Expect(state.NeedsRefresh(canopy, &replacement, 1, 42), "a new character invalidates the canopy");
+    Expect(state.NeedsRefresh(canopy, &owner, 1, 43), "the active skin follows a new selection");
+    WriteString(canopy + kCanopyModel, "default");
+    Expect(!state.Matches(true, true, NativeString(canopy + kCanopyModel)),
+           "boosters alone cannot confirm the skin");
+    Expect(PlanThrusters(true, false, true, true) == ThrusterAction::Add, "restore a skin with boosters attached");
+    Expect(PlanThrusters(false, false, false, true) == ThrusterAction::None, "respect disabled boosters");
+    Expect(PlanThrusters(true, true, true, true) == ThrusterAction::None, "preserve the native booster canopy");
+}
+
 void CheckStrings()
 {
     BYTE inline_[0x1C]{};
@@ -117,6 +135,7 @@ void CheckLookups()
 int main()
 {
     CheckPlan();
+    CheckRespawn();
     CheckStrings();
     CheckDefinitions();
     CheckMarket();

@@ -29,7 +29,7 @@ Use either the legacy combined package or the split packages. For the stock pull
 | `AirBrakeCutSpeed` | `8` | Cut the chute at this horizontal speed in m/s while braking. Range 3 to 20. |
 | `ReleaseCloseGrapple` | `1` | Releases the parachute grapple less than 5 m from a fixed anchor. Applies to stock pull and Rope Grapple. |
 | `BalancedGlide` | `1` | Trades speed for lift with the rope detached. Applies when `RopeGrapple=1`. |
-| `ParachuteFineAim` | `0` | Set to `1` to use Fine Aim and scope zoom under the open parachute. A grapple still cancels Fine Aim. |
+| `ParachuteFineAim` | `1` | Use Fine Aim and scope zoom under the open parachute. A grapple still cancels Fine Aim. Set to `0` for stock behaviour. |
 | `SkinThrusters` | `1` | Adds the DLC thrusters to every parachute skin once the Thrusters item is unlocked. Set to `0` for the stock one-or-the-other rule. |
 
 Use Independent Tether 2.0.12 or later for canopy rope support. Use 2.0.13 or later when Wingsuit is installed too.

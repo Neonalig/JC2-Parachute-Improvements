@@ -227,7 +227,7 @@ Settings ReadSettings(const wchar_t* path)
         static_cast<int>(GetPrivateProfileIntW(L"Momentum", L"AirBrakeCutSpeed", 8, path)), 3, 20));
     settings.balancedGlide = GetPrivateProfileIntW(L"Momentum", L"BalancedGlide", 1, path) == 1;
     settings.releaseCloseGrapple = GetPrivateProfileIntW(L"Momentum", L"ReleaseCloseGrapple", 1, path) == 1;
-    settings.fineAim = GetPrivateProfileIntW(L"Momentum", L"ParachuteFineAim", 0, path) == 1;
+    settings.fineAim = ReadParachuteFineAim(path);
     settings.skinThrusters = GetPrivateProfileIntW(L"Momentum", L"SkinThrusters", 1, path) == 1;
     settings.logging = jc2::logging::Enabled(path, L"Momentum");
 

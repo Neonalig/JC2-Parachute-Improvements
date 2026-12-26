@@ -27,6 +27,62 @@ bool Hooked(const BYTE* fixture)
            Target(fixture, kAimCancelSites[0]) == reinterpret_cast<DWORD>(&CancelAim);
 }
 
+template<class T>
+void Put(BYTE* object, DWORD offset, T value)
+{
+    std::memcpy(object + offset, &value, sizeof(value));
+}
+
+bool __fastcall Yes(const BYTE*, void*) { return true; }
+bool __fastcall No(const BYTE*, void*) { return false; }
+
+void __fastcall SetMode(BYTE* tracker, void*, BYTE*, unsigned mode)
+{
+    Put(tracker, 0x10, mode);
+}
+
+void Redirect(BYTE* fixture, DWORD rva, const void* callback)
+{
+    fixture[rva] = 0xE9;
+    Put(fixture, rva + 1, reinterpret_cast<DWORD>(callback) - reinterpret_cast<DWORD>(fixture + rva + 5));
+    FlushInstructionCache(GetCurrentProcess(), fixture + rva, 5);
+}
+
+bool CheckAim(BYTE* fixture)
+{
+    BYTE owner[0x490]{}, manager[0x3574]{}, player[0x304]{}, tracker[0x14]{};
+    Put(fixture, kPlayerManagerSlotRva, manager);
+    Put(manager, 0x3570, player);
+    Put(player, 0x48, owner);
+    Put(owner, 0, fixture + kPlayerVtableRva);
+    Put(owner, 0xE8, 100.0f);
+    Put(owner, 0x48C, owner);
+    Redirect(fixture, kAimBlockedRva, &Yes);
+    Redirect(fixture, kSetAimModeRva, &SetMode);
+    Redirect(fixture, kParachuteMovementRva, &Yes);
+    Redirect(fixture, kWireAttachedRva, &No);
+    const auto blocked = reinterpret_cast<AimBlocked>(Target(fixture, kAimBlockedSites[0]));
+    const auto cancel = reinterpret_cast<SetAimMode>(Target(fixture, kAimCancelSites[0]));
+    if (blocked(owner) || !blocked(player))
+        return false;
+    for (unsigned mode : {1u, 2u, 3u})
+    {
+        Put(tracker, 0x10, mode);
+        cancel(tracker, owner, 0);
+        if (ReadField<unsigned>(tracker, 0x10) != mode)
+            return false;
+    }
+    Redirect(fixture, kWireAttachedRva, &Yes);
+    cancel(tracker, owner, 0);
+    if (!blocked(owner) || ReadField<unsigned>(tracker, 0x10) != 0)
+        return false;
+    Redirect(fixture, kWireAttachedRva, &No);
+    Redirect(fixture, kParachuteMovementRva, &No);
+    Put(tracker, 0x10, 2u);
+    cancel(tracker, owner, 0);
+    return blocked(owner) && ReadField<unsigned>(tracker, 0x10) == 0;
+}
+
 bool CheckLifecycle(BYTE* fixture)
 {
     std::memcpy(fixture + 0x1C2665, kPress, sizeof(kPress));
@@ -34,16 +90,16 @@ bool CheckLifecycle(BYTE* fixture)
     if (!Stock(fixture))
         return false;
 
-    // Off is the default and leaves the stock calls alone.
+    // A disabled setting leaves the stock calls alone.
     SyncFineAim();
     if (!Stock(fixture) || aimBlockedCalls.Active())
         return false;
 
     for (int cycle = 0; cycle < 2; ++cycle)
     {
-        parachuteFineAim = true;
+        parachuteFineAim = ReadParachuteFineAim(L".\\missing-profile.ini");
         SyncFineAim();
-        if (!Hooked(fixture))
+        if (!Hooked(fixture) || !CheckAim(fixture))
             return false;
         parachuteFineAim = false;
         SyncFineAim();
@@ -79,7 +135,7 @@ bool CheckLifecycle(BYTE* fixture)
 
 int main()
 {
-    auto* fixture = static_cast<BYTE*>(VirtualAlloc(nullptr, kImageSize, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+    auto* fixture = static_cast<BYTE*>(VirtualAlloc(nullptr, kImageSize, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE));
     if (!fixture)
         return 1;
     image = fixture;

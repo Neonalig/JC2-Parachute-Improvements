@@ -20,6 +20,12 @@ std::atomic<bool> parachuteFineAim{};
 jc2::GameplayCalls aimBlockedCalls;
 jc2::GameplayCalls aimCancelCalls;
 unsigned keptAimMode;
+
+bool ReadParachuteFineAim(const wchar_t* path)
+{
+    return GetPrivateProfileIntW(L"Momentum", L"ParachuteFineAim", 1, path) == 1;
+}
+
 bool ParachuteAimAllowed(const BYTE* character)
 {
     return parachuteFineAim && character && character == LocalPlayerOwner() && InParachute(character) &&

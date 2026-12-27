@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(ParachuteImprovements VERSION 3.4.9 LANGUAGES CXX)
+project(ParachuteImprovements VERSION 4.4.9 LANGUAGES CXX)
 
 if(NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 4)
     message(FATAL_ERROR "Build with MSVC for Win32.")
